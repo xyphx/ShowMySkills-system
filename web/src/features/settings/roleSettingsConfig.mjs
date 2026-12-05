@@ -193,6 +193,13 @@ export function buildProfileUpdatePayload(role, profileState = {}) {
     headline: profileState.headline || "",
     college: profileState.college || "",
     department: profileState.department || "",
+    ...(profileState.gradYear !== undefined
+      ? {
+          graduationYear: String(profileState.gradYear || "").trim()
+            ? Number(profileState.gradYear)
+            : null,
+        }
+      : {}),
     phone: profileState.phone || "",
     bio: profileState.bio || "",
     resumeUrl: profileState.resumeUrl || "",

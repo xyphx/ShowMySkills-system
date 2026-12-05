@@ -130,3 +130,62 @@ export function buildStudentSignupPayload({
 
   return { isValid: true, error: "", payload };
 }
+
+export const PROFILE_REMINDER_MESSAGE =
+  "Complete your profile to help companies learn more about you.";
+export const PROFILE_EDIT_ROUTE = "/settings";
+export const PROFILE_REMINDER_DISMISS_PREFIX = "sms_profile_reminder_dismissed";
+
+export function getProfileReminderStorageKey(user) {
+  const userId = String(user?.id || user?._id || user?.user?.id || user?.user?._id || "").trim();
+  return userId ? `${PROFILE_REMINDER_DISMISS_PREFIX}:${userId}` : PROFILE_REMINDER_DISMISS_PREFIX;
+}
+
+/**
+ * Determines whether to display the non-blocking profile completion reminder.
+ * Visible only for authenticated student accounts whose profile is not 100% complete
+ * and who have not dismissed the banner during the active session.
+ */
+export function shouldShowStudentProfileReminder(user, { dismissed = false } = {}) {
+  if (!user || dismissed) return false;
+  const rawRole = String(user?.role || user?.user?.role || "").trim().toLowerCase();
+  if (rawRole !== "student") return false;
+  const pct = Number(user?.completionPercentage ?? user?.user?.completionPercentage ?? 0);
+  return Number.isNaN(pct) || pct < 100;
+}
+
+export function isStudentProfileReminderDismissed(user, storage) {
+  const targetStorage =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!targetStorage) return false;
+  try {
+    return targetStorage.getItem(getProfileReminderStorageKey(user)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function dismissStudentProfileReminder(user, storage) {
+  const targetStorage =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!targetStorage) return;
+  try {
+    targetStorage.setItem(getProfileReminderStorageKey(user), "1");
+  } catch {}
+}
+
+export function clearStudentProfileReminderDismissal(storage) {
+  const targetStorage =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!targetStorage) return;
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < targetStorage.length; i += 1) {
+      const key = targetStorage.key(i);
+      if (key && key.startsWith(PROFILE_REMINDER_DISMISS_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => targetStorage.removeItem(key));
+  } catch {}
+}

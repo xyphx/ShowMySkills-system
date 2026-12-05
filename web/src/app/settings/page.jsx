@@ -989,6 +989,20 @@ export default function SettingsPage() {
                           />
                         </div>
                         <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Graduation Year
+                          </label>
+                          <input
+                            type="number"
+                            min={2020}
+                            max={2035}
+                            placeholder="e.g. 2027"
+                            value={profile.gradYear}
+                            onChange={(e) => setProfile({ ...profile, gradYear: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
                           <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
                             <span>Email Address</span>
                             <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md">

@@ -4,6 +4,8 @@
  * enforces fast failover timeouts, and provides fallback data when backend is not running.
  */
 
+import { clearStudentProfileReminderDismissal } from "../features/auth/authFlowUtils.mjs";
+
 export const getApiBaseUrl = () => {
   if (typeof window !== "undefined") {
     if (process.env.NEXT_PUBLIC_API_URL) {
@@ -365,6 +367,7 @@ export const authService = {
   login: async (email, password, role) => {
     const res = await apiRequest("/auth/login", "POST", { email, password, role });
     if (res?.data) {
+      clearStudentProfileReminderDismissal();
       tokenStorage.setTokens({
         accessToken: res.data.accessToken || res.data.token,
         refreshToken: res.data.refreshToken,
@@ -432,6 +435,7 @@ export const authService = {
       }
     } catch {}
     tokenStorage.clearTokens();
+    clearStudentProfileReminderDismissal();
     if (typeof window !== "undefined") {
       localStorage.removeItem("user");
       sessionStorage.removeItem("user");

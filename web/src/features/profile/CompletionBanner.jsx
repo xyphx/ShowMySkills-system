@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
 /**
@@ -26,13 +27,13 @@ export default function CompletionBanner({ percentage }) {
       </div>
 
       {/* CTA */}
-      <a
-        href="#"
+      <Link
+        href="/settings"
         className="text-sm font-semibold text-[#4B9C93] hover:text-[#3d867e] whitespace-nowrap flex items-center gap-1 transition-colors"
       >
         Complete your profile
         <ArrowRight className="w-4 h-4" />
-      </a>
+      </Link>
     </section>
   );
 }

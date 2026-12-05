@@ -25,6 +25,7 @@ import {
 
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
+import StudentProfileReminderBanner from "@/components/StudentProfileReminderBanner";
 import InternshipCard from "@/features/internships/InternshipCard";
 import { tokenStorage } from "@/services/apiClient";
 import { createPageRequestRegistry } from "@/features/internships/feedUtils.mjs";
@@ -800,6 +801,7 @@ export default function InternshipsPage() {
             )}
           </AnimatePresence>
 
+          <StudentProfileReminderBanner />
 
           {/* ──────────────── TAB CONTENT ──────────────── */}
           {activeTab === "Internships" ? (
