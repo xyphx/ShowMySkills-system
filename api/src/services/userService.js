@@ -123,6 +123,12 @@ async function applyPasswordChangeIfRequested(userId, data, existingUser = null)
     throw error;
   }
 
+  if (!userDoc.password) {
+    const error = new Error('This account uses Google sign-in and has no current password.');
+    error.statusCode = 400;
+    throw error;
+  }
+
   const matches = await bcrypt.compare(currentPass, userDoc.password);
   if (!matches) {
     const error = new Error('Current password is incorrect');
@@ -172,7 +178,7 @@ export const userService = {
       throw dbErr;
     }
 
-    if (!user) {
+    if (!user || !user.password) {
       const error = new Error('Email or password is incorrect.');
       error.statusCode = 401;
       throw error;
@@ -296,10 +302,12 @@ export const userService = {
   createUser: async (userData) => {
     const {
       name,
+      fullName,
       email,
-      phone,
+      phone = '',
       password,
       role = 'student',
+      authProvider = 'local',
       college = '',
       graduationYear = null,
       collegeId = '',
@@ -309,6 +317,25 @@ export const userService = {
       collegeName = '',
       verificationToken = null,
     } = userData;
+
+    const normalizedRole = String(role || 'student').trim().toLowerCase();
+    if (normalizedRole === 'admin') {
+      const error = new Error('Public admin registration is not allowed. Please submit an admin access application.');
+      error.statusCode = 403;
+      throw error;
+    }
+    if (!['student', 'company', 'college'].includes(normalizedRole)) {
+      const error = new Error('Unsupported account role for registration');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const normalizedProvider = String(authProvider || 'local').trim().toLowerCase();
+    if (!['local', 'google'].includes(normalizedProvider)) {
+      const error = new Error('Unsupported authentication provider');
+      error.statusCode = 400;
+      throw error;
+    }
 
     const normalizedEmail = String(email).trim().toLowerCase();
 
@@ -338,35 +365,51 @@ export const userService = {
       }
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    if (normalizedProvider === 'google' && !isEmailPreVerified) {
+      const error = new Error('Email verification is required to complete Google sign-up');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (normalizedProvider !== 'google' && (!password || String(password).length < 6)) {
+      const error = new Error('Password must be at least 6 characters long');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const hashedPassword =
+      normalizedProvider === 'google' && !password
+        ? null
+        : await bcrypt.hash(password, 10);
     const otp = generateOtp();
     const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     const userPayload = {
-      name: name || companyName || collegeName || 'New User',
+      name: String(name || fullName || companyName || collegeName || 'New User').trim(),
       email: normalizedEmail,
-      phone: phone || '',
+      phone: phone ? String(phone).trim() : '',
+      authProvider: normalizedProvider,
       password: hashedPassword,
-      role,
+      role: normalizedRole,
       // Community tags apply only to students; admins/companies get no community honor.
-      roleTag: role === 'student' ? 'Regular Student' : null,
+      roleTag: normalizedRole === 'student' ? 'Regular Student' : null,
       college: college || collegeName || '',
       graduationYear: graduationYear ? Number(graduationYear) : null,
-      collegeId,
-      collegeIdDocument,
+      collegeId: collegeId || '',
+      collegeIdDocument: collegeIdDocument || null,
       emailVerified: isEmailPreVerified,
       emailVerificationOtp: isEmailPreVerified ? null : otp,
       emailVerificationOtpExpires: isEmailPreVerified ? null : otpExpiresAt,
     };
 
-    if (role === 'company') {
+    if (normalizedRole === 'company') {
       userPayload.companyProfile = {
-        companyName: companyName || name,
+        companyName: companyName || name || fullName,
         website: website || '',
       };
-    } else if (role === 'college') {
+    } else if (normalizedRole === 'college') {
       userPayload.collegeProfile = {
-        collegeName: collegeName || name,
+        collegeName: collegeName || name || fullName,
         website: website || '',
       };
     }

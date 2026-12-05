@@ -92,8 +92,8 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  * @openapi
  * /api/auth/register:
  *   post:
- *     summary: Register a new account (Student, Company, College, Admin)
- *     description: Register a new platform account. For students, college, graduation year, and college ID are required, and an optional ID card document may be uploaded.
+ *     summary: Register a new account (Student, Company, College)
+ *     description: Register a new platform account. Student accounts only require name, verified email, and password (or Google signup with verified email); phone and academic/college fields are optional and can be completed after login. Admin accounts cannot be created via this endpoint.
  *     tags:
  *       - Authentication
  *     requestBody:
@@ -105,8 +105,6 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *             required:
  *               - name
  *               - email
- *               - phone
- *               - password
  *             properties:
  *               name:
  *                 type: string
@@ -123,22 +121,26 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *                 format: password
  *                 minLength: 6
  *                 example: 'SecurePass123!'
+ *               authProvider:
+ *                 type: string
+ *                 enum: [local, google]
+ *                 default: 'local'
  *               role:
  *                 type: string
- *                 enum: [student, company, college, admin]
+ *                 enum: [student, company, college]
  *                 default: 'student'
  *                 example: 'student'
  *               college:
  *                 type: string
- *                 description: Required for student accounts
+ *                 description: Optional at signup for student accounts
  *                 example: 'National Institute of Technology'
  *               graduationYear:
  *                 type: integer
- *                 description: Required for student accounts
+ *                 description: Optional at signup for student accounts
  *                 example: 2026
  *               collegeId:
  *                 type: string
- *                 description: Required for student accounts
+ *                 description: Optional at signup for student accounts
  *                 example: 'UNI-2022-CS-042'
  *               collegeIdFile:
  *                 type: string
@@ -150,8 +152,6 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *             required:
  *               - name
  *               - email
- *               - phone
- *               - password
  *             properties:
  *               name:
  *                 type: string
@@ -168,9 +168,13 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *                 format: password
  *                 minLength: 6
  *                 example: 'SecurePass123!'
+ *               authProvider:
+ *                 type: string
+ *                 enum: [local, google]
+ *                 default: 'local'
  *               role:
  *                 type: string
- *                 enum: [student, company, college, admin]
+ *                 enum: [student, company, college]
  *                 default: 'student'
  *                 example: 'student'
  *               college:

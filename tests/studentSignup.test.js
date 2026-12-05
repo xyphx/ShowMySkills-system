@@ -5,6 +5,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateRegister } from '../api/src/validators/authValidator.js';
+import { userService } from '../api/src/services/userService.js';
+import { User } from '../api/src/models/User.js';
+import { OtpVerification } from '../api/src/models/OtpVerification.js';
+import mongoose from 'mongoose';
+import {
+  buildStudentSignupPayload,
+  extractGoogleSignupProfile,
+  formatOptionalStudentPhone,
+} from '../web/src/features/auth/authFlowUtils.mjs';
+import { signupConfig } from '../web/src/config/signupConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,73 +46,15 @@ const hashOtp = (otp) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 1. Backend Validation for Student Required Fields
+// 1. Backend Validation for Simplified Student & Role Rules
 // ─────────────────────────────────────────────────────────────
 
-test('Backend Student Validation: Rejects registration when college is missing for student', () => {
-  const { req, res, getStatus, getJson, wasNextCalled } = mockReqRes({
-    name: 'Aarav Sharma',
-    email: 'aarav@university.edu',
-    phone: '+919876543210',
-    password: 'password123',
-    role: 'student',
-    graduationYear: 2026,
-    collegeId: 'UNI-2022-001',
-    // college missing
-  });
-
-  validateRegister(req, res, () => {});
-  assert.strictEqual(getStatus(), 400);
-  assert.strictEqual(wasNextCalled(), false);
-  assert.ok(getJson().message.includes('College, graduation year, and college ID are required'));
-});
-
-test('Backend Student Validation: Rejects registration when graduationYear is missing for student', () => {
-  const { req, res, getStatus, getJson, wasNextCalled } = mockReqRes({
-    name: 'Aarav Sharma',
-    email: 'aarav@university.edu',
-    phone: '+919876543210',
-    password: 'password123',
-    role: 'student',
-    college: 'National Institute of Technology',
-    collegeId: 'UNI-2022-001',
-    // graduationYear missing
-  });
-
-  validateRegister(req, res, () => {});
-  assert.strictEqual(getStatus(), 400);
-  assert.strictEqual(wasNextCalled(), false);
-  assert.ok(getJson().message.includes('College, graduation year, and college ID are required'));
-});
-
-test('Backend Student Validation: Rejects registration when collegeId is missing for student', () => {
-  const { req, res, getStatus, getJson, wasNextCalled } = mockReqRes({
-    name: 'Aarav Sharma',
-    email: 'aarav@university.edu',
-    phone: '+919876543210',
-    password: 'password123',
-    role: 'student',
-    college: 'National Institute of Technology',
-    graduationYear: 2026,
-    // collegeId missing
-  });
-
-  validateRegister(req, res, () => {});
-  assert.strictEqual(getStatus(), 400);
-  assert.strictEqual(wasNextCalled(), false);
-  assert.ok(getJson().message.includes('College, graduation year, and college ID are required'));
-});
-
-test('Backend Student Validation: Passes when all required student fields are provided', () => {
+test('Backend Student Validation: Accepts student signup with only name, email, and password (college fields & phone optional)', () => {
   const { req, res, next, getStatus, wasNextCalled } = mockReqRes({
     name: 'Aarav Sharma',
     email: 'aarav@university.edu',
-    phone: '+919876543210',
     password: 'password123',
     role: 'student',
-    college: 'National Institute of Technology',
-    graduationYear: 2026,
-    collegeId: 'UNI-2022-001',
   });
 
   validateRegister(req, res, next);
@@ -110,41 +62,183 @@ test('Backend Student Validation: Passes when all required student fields are pr
   assert.strictEqual(wasNextCalled(), true);
 });
 
-test('Backend Non-Student Validation: Company role does not require student-specific fields', () => {
-  const { req, res, next, getStatus, wasNextCalled } = mockReqRes({
+test('Backend Student Validation: Accepts optional formatted phone number and rejects malformed non-empty phone', () => {
+  const validWithPhone = mockReqRes({
+    name: 'Aarav Sharma',
+    email: 'aarav@university.edu',
+    phone: '+919876543210',
+    password: 'password123',
+    role: 'student',
+  });
+  validateRegister(validWithPhone.req, validWithPhone.res, validWithPhone.next);
+  assert.strictEqual(validWithPhone.getStatus(), 200);
+  assert.strictEqual(validWithPhone.wasNextCalled(), true);
+
+  const malformedPhone = mockReqRes({
+    name: 'Aarav Sharma',
+    email: 'aarav@university.edu',
+    phone: 'not-a-phone',
+    password: 'password123',
+    role: 'student',
+  });
+  validateRegister(malformedPhone.req, malformedPhone.res, malformedPhone.next);
+  assert.strictEqual(malformedPhone.getStatus(), 400);
+  assert.strictEqual(malformedPhone.wasNextCalled(), false);
+  assert.ok(malformedPhone.getJson().message.includes('valid phone number'));
+});
+
+test('Backend Non-Student & Role Authorization: Company still requires phone and public admin registration is rejected with 403', () => {
+  const validCompany = mockReqRes({
     companyName: 'Tech Innovations Corp',
     email: 'hr@techinnovations.com',
     phone: '+919876543210',
     password: 'password123',
     role: 'company',
   });
+  validateRegister(validCompany.req, validCompany.res, validCompany.next);
+  assert.strictEqual(validCompany.getStatus(), 200);
+  assert.strictEqual(validCompany.wasNextCalled(), true);
 
-  validateRegister(req, res, next);
-  assert.strictEqual(getStatus(), 200);
-  assert.strictEqual(wasNextCalled(), true);
+  const missingCompanyPhone = mockReqRes({
+    companyName: 'Tech Innovations Corp',
+    email: 'hr@techinnovations.com',
+    password: 'password123',
+    role: 'company',
+  });
+  validateRegister(missingCompanyPhone.req, missingCompanyPhone.res, missingCompanyPhone.next);
+  assert.strictEqual(missingCompanyPhone.getStatus(), 400);
+  assert.strictEqual(missingCompanyPhone.wasNextCalled(), false);
+
+  const adminAttempt = mockReqRes({
+    name: 'Escalator',
+    email: 'admin-escalate@test.com',
+    phone: '+919876543210',
+    password: 'password123',
+    role: 'admin',
+  });
+  validateRegister(adminAttempt.req, adminAttempt.res, adminAttempt.next);
+  assert.strictEqual(adminAttempt.getStatus(), 403);
+  assert.strictEqual(adminAttempt.wasNextCalled(), false);
+  assert.ok(adminAttempt.getJson().message.includes('admin access application'));
 });
 
 // ─────────────────────────────────────────────────────────────
-// 2. File Upload Specifications for College ID Proof
+// 2. Google Signup Backend Validation, Duplicate & Verification Checks
 // ─────────────────────────────────────────────────────────────
 
-test('College ID Document Upload: Accepts JPG, PNG, and PDF up to 5MB', () => {
-  const allowedMimeTypes = ['image/jpeg', 'image/png', 'application/pdf'];
-  const maxFileSizeBytes = 5 * 1024 * 1024; // 5MB
+test('Backend Google Signup: Allows passwordless registration when email verificationToken is present, blocks without verificationToken', () => {
+  const withoutVerification = mockReqRes({
+    name: 'Google Student',
+    email: 'google.student@gmail.com',
+    role: 'student',
+    authProvider: 'google',
+  });
+  validateRegister(withoutVerification.req, withoutVerification.res, withoutVerification.next);
+  assert.strictEqual(withoutVerification.getStatus(), 400);
+  assert.strictEqual(withoutVerification.wasNextCalled(), false);
+  assert.ok(withoutVerification.getJson().message.includes('Email verification is required'));
 
-  assert.ok(allowedMimeTypes.includes('image/jpeg'));
-  assert.ok(allowedMimeTypes.includes('image/png'));
-  assert.ok(allowedMimeTypes.includes('application/pdf'));
+  const withVerification = mockReqRes({
+    name: 'Google Student',
+    email: 'google.student@gmail.com',
+    role: 'student',
+    authProvider: 'google',
+    verificationToken: 'verified-otp-token-123',
+  });
+  validateRegister(withVerification.req, withVerification.res, withVerification.next);
+  assert.strictEqual(withVerification.getStatus(), 200);
+  assert.strictEqual(withVerification.wasNextCalled(), true);
+});
 
-  // Disallowed extensions
-  const invalidTypes = ['application/zip', 'text/plain', 'application/x-msdownload', 'image/gif'];
-  for (const type of invalidTypes) {
-    assert.strictEqual(allowedMimeTypes.includes(type), false);
-  }
+test('Backend createUser & authenticate: Enforces duplicate email (409), OTP verification for Google, optional phone, and safe passwordless login guard', async (t) => {
+  const origUserFindOne = User.findOne;
+  const origUserCreate = User.create;
+  const origOtpFindOne = OtpVerification.findOne;
+  const origReadyStateDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
 
-  // File size checks
-  assert.ok(4.9 * 1024 * 1024 <= maxFileSizeBytes, '4.9MB should be accepted');
-  assert.ok(5.1 * 1024 * 1024 > maxFileSizeBytes, '5.1MB should be rejected');
+  t.after(() => {
+    User.findOne = origUserFindOne;
+    User.create = origUserCreate;
+    OtpVerification.findOne = origOtpFindOne;
+    if (origReadyStateDesc) {
+      Object.defineProperty(mongoose.connection, 'readyState', origReadyStateDesc);
+    }
+  });
+
+  // Duplicate email protection (409)
+  User.findOne = async () => ({ _id: 'existing-1', email: 'taken@university.edu' });
+  await assert.rejects(
+    () =>
+      userService.createUser({
+        name: 'Dup Student',
+        email: 'taken@university.edu',
+        authProvider: 'google',
+        verificationToken: 'tok',
+      }),
+    (err) => err.statusCode === 409 && err.message.includes('already registered')
+  );
+
+  // Admin creation rejected even directly in userService.createUser
+  User.findOne = async () => null;
+  await assert.rejects(
+    () =>
+      userService.createUser({
+        name: 'Rogue Admin',
+        email: 'rogue@test.com',
+        password: 'password123',
+        role: 'admin',
+      }),
+    (err) => err.statusCode === 403
+  );
+
+  // Google user creation succeeds with verified OTP, optional phone omitted, and null password
+  let savedPayload = null;
+  OtpVerification.findOne = async () => ({
+    target: 'google.new@gmail.com',
+    type: 'signup_email',
+    verified: true,
+    verificationToken: 'tok-valid-google',
+    used: false,
+    save: async () => {},
+  });
+  User.create = async (payload) => {
+    savedPayload = payload;
+    return {
+      _id: 'stu-google-1',
+      ...payload,
+      save: async () => {},
+      toObject() {
+        return { _id: 'stu-google-1', ...payload };
+      },
+    };
+  };
+
+  const createdGoogle = await userService.createUser({
+    name: 'Meera Nair',
+    email: 'google.new@gmail.com',
+    role: 'student',
+    authProvider: 'google',
+    verificationToken: 'tok-valid-google',
+  });
+  assert.strictEqual(savedPayload.authProvider, 'google');
+  assert.strictEqual(savedPayload.password, null);
+  assert.strictEqual(savedPayload.phone, '');
+  assert.strictEqual(savedPayload.emailVerified, true);
+  assert.ok(createdGoogle.accessToken);
+
+  // Password login attempt against passwordless Google user cleanly fails with 401 instead of 500
+  Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+  User.findOne = async () => ({
+    _id: 'stu-google-1',
+    email: 'google.new@gmail.com',
+    password: null,
+    authProvider: 'google',
+    role: 'student',
+  });
+  await assert.rejects(
+    () => userService.authenticate('google.new@gmail.com', 'anypassword', 'student'),
+    (err) => err.statusCode === 401
+  );
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -215,35 +309,96 @@ test('OTP Verification: Attempt limit enforcement (max 5)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// 4. Country Code Selector & Phone Formatting
+// 4. Optional Phone Formatting, Google Prefill & Payload Builder
 // ─────────────────────────────────────────────────────────────
 
-test('Phone Number Formatting: Country code defaults to +91 and formats consistently for backend', () => {
-  const countryCode = '+91';
-  const rawNumber = '9876543210';
-  const formattedPhone = `${countryCode}${rawNumber.trim().replace(/^0+/, '')}`;
-
-  assert.strictEqual(formattedPhone, '+919876543210');
-  assert.ok(/^\+\d{1,4}\d{6,14}$/.test(formattedPhone));
+test('Optional Phone Formatting: Leaves blank phone empty without sending bare country code, and formats provided numbers', () => {
+  assert.deepStrictEqual(formatOptionalStudentPhone('+91', ''), { isValid: true, value: '' });
+  assert.deepStrictEqual(formatOptionalStudentPhone('+91', '   '), { isValid: true, value: '' });
+  assert.deepStrictEqual(formatOptionalStudentPhone('+91', '9876543210'), {
+    isValid: true,
+    value: '+919876543210',
+  });
+  assert.deepStrictEqual(formatOptionalStudentPhone('+91', '09876543210'), {
+    isValid: true,
+    value: '+919876543210',
+  });
+  assert.strictEqual(formatOptionalStudentPhone('+91', 'abc123').isValid, false);
 });
 
-test('Phone Number Formatting: Handles leading zeros entered by user', () => {
-  const countryCode = '+91';
-  const rawNumberWithZero = '09876543210';
-  const formattedPhone = `${countryCode}${rawNumberWithZero.trim().replace(/^0+/, '')}`;
+test('Google Signup Prefill & Payload Builder: Prefills name and email, skips password requirement, and omits blank optional phone', () => {
+  const params = new URLSearchParams('role=student&provider=google&name=Tara+Joshi&email=TARA%40gmail.com');
+  const prefill = extractGoogleSignupProfile(params);
+  assert.deepStrictEqual(prefill, {
+    isGoogleSignup: true,
+    name: 'Tara Joshi',
+    email: 'tara@gmail.com',
+  });
 
-  assert.strictEqual(formattedPhone, '+919876543210');
+  // Google signup requires verified OTP email, does not require phone or password
+  const missingOtp = buildStudentSignupPayload({
+    fullName: prefill.name,
+    email: prefill.email,
+    countryCode: '+91',
+    phone: '',
+    authProvider: 'google',
+    emailVerified: false,
+  });
+  assert.strictEqual(missingOtp.isValid, false);
+
+  const validGoogle = buildStudentSignupPayload({
+    fullName: prefill.name,
+    email: prefill.email,
+    countryCode: '+91',
+    phone: '',
+    authProvider: 'google',
+    emailVerified: true,
+    verificationToken: 'otp-tok-google',
+  });
+  assert.strictEqual(validGoogle.isValid, true);
+  assert.deepStrictEqual(validGoogle.payload, {
+    name: 'Tara Joshi',
+    email: 'tara@gmail.com',
+    role: 'student',
+    authProvider: 'google',
+    verificationToken: 'otp-tok-google',
+  });
+  assert.strictEqual(Object.hasOwn(validGoogle.payload, 'phone'), false);
+  assert.strictEqual(Object.hasOwn(validGoogle.payload, 'password'), false);
+
+  // Standard student signup builds simplified payload without college fields
+  const validLocal = buildStudentSignupPayload({
+    fullName: 'Rohan Das',
+    email: 'rohan@uni.edu',
+    countryCode: '+91',
+    phone: '9876543210',
+    password: 'Password123',
+    confirmPassword: 'Password123',
+    authProvider: 'local',
+    emailVerified: true,
+    verificationToken: 'otp-tok-local',
+  });
+  assert.strictEqual(validLocal.isValid, true);
+  assert.deepStrictEqual(validLocal.payload, {
+    name: 'Rohan Das',
+    email: 'rohan@uni.edu',
+    role: 'student',
+    authProvider: 'local',
+    phone: '+919876543210',
+    verificationToken: 'otp-tok-local',
+    password: 'Password123',
+  });
 });
 
 // ─────────────────────────────────────────────────────────────
 // 5. Frontend UI Contract Verification
 // ─────────────────────────────────────────────────────────────
 
-test('Frontend UI Contract: Signup page includes all required student inputs and OTP elements', () => {
+test('Frontend UI Contract: Signup page keeps simplified student fields, optional phone, OTP verification, Google flow without password, and removes college/ID proof fields', () => {
   const pagePath = path.resolve(__dirname, '../web/src/app/(auth)/signup/page.jsx');
   const pageContent = fs.readFileSync(pagePath, 'utf8');
 
-  // Student specific inputs
+  // Simplified student inputs kept
   assert.ok(pageContent.includes('id="student-name-input"'), 'Must contain student-name-input');
   assert.ok(pageContent.includes('id="student-email-input"'), 'Must contain student-email-input');
   assert.ok(pageContent.includes('id="student-send-otp-btn"'), 'Must contain student-send-otp-btn');
@@ -252,17 +407,35 @@ test('Frontend UI Contract: Signup page includes all required student inputs and
   assert.ok(pageContent.includes('id="student-email-verified-badge"'), 'Must contain student-email-verified-badge');
   assert.ok(pageContent.includes('id="student-country-code"'), 'Must contain student-country-code');
   assert.ok(pageContent.includes('id="student-phone-input"'), 'Must contain student-phone-input');
-  assert.ok(pageContent.includes('id="student-college-input"'), 'Must contain student-college-input');
-  assert.ok(pageContent.includes('id="student-grad-year-input"'), 'Must contain student-grad-year-input');
-  assert.ok(pageContent.includes('id="student-college-id-input"'), 'Must contain student-college-id-input');
-  assert.ok(pageContent.includes('id="student-college-id-file-input"'), 'Must contain student-college-id-file-input');
 
-  // Verify default country code is +91
+  // Phone must be clearly optional (no required attribute on student phone field)
+  assert.ok(pageContent.includes('(Optional)'));
+  assert.ok(!/id="student-phone-input"[\s\S]{0,120}required/.test(pageContent));
+
+  // College, graduation year, college ID, and ID proof must be removed from signup form
+  assert.strictEqual(pageContent.includes('student-college-input'), false);
+  assert.strictEqual(pageContent.includes('student-grad-year-input'), false);
+  assert.strictEqual(pageContent.includes('student-college-id-input'), false);
+  assert.strictEqual(pageContent.includes('student-college-id-file-input'), false);
+
+  // Google signup prefills and hides password fields; button must not navigate unauthenticated to dashboard
+  assert.ok(pageContent.includes('id="google-signup-banner"'));
+  assert.ok(pageContent.includes('{!isGoogleSignup && ('));
+  assert.ok(pageContent.includes('id="signup-google-btn"'));
+  assert.ok(pageContent.includes('onClick={handleGoogleSignIn}'));
+  assert.strictEqual(pageContent.includes('onClick={() => router.push(config.dashboardRoute)}'), false);
+
+  // Verify default country code is +91 & password visibility controls preserved
   assert.ok(pageContent.includes('"+91"'), 'Must default country code to +91');
-
-  // Password visibility controls preserved
   assert.ok(pageContent.includes('showPassword'), 'Must preserve password toggle');
   assert.ok(pageContent.includes('showConfirmPassword'), 'Must preserve confirm password toggle');
+
+  // Student config matches simplified fields
+  assert.deepStrictEqual(
+    signupConfig.student.fields.map((f) => f.name),
+    ['fullName', 'email', 'phone', 'password', 'confirmPassword']
+  );
+  assert.strictEqual(signupConfig.student.fields.find((f) => f.name === 'phone')?.required, false);
 });
 
 test('Frontend Navigation: /signup/student redirects seamlessly to unified student signup flow', () => {
@@ -287,12 +460,8 @@ test('Validation: Rejects registration with invalid email format', () => {
   const { req, res, getStatus, getJson } = mockReqRes({
     name: 'Aarav Sharma',
     email: 'invalid-email-without-domain',
-    phone: '+919876543210',
     password: 'password123',
     role: 'student',
-    college: 'NIT',
-    graduationYear: 2026,
-    collegeId: 'UNI-2022-001',
   });
 
   validateRegister(req, res, () => {});
@@ -304,12 +473,8 @@ test('Validation: Rejects registration with password shorter than 6 characters',
   const { req, res, getStatus, getJson } = mockReqRes({
     name: 'Aarav Sharma',
     email: 'aarav@university.edu',
-    phone: '+919876543210',
     password: '12345', // only 5 chars
     role: 'student',
-    college: 'NIT',
-    graduationYear: 2026,
-    collegeId: 'UNI-2022-001',
   });
 
   validateRegister(req, res, () => {});

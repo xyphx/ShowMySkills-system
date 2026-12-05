@@ -5,7 +5,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
-import { getEmailVerificationPath } from "@/features/auth/authFlowUtils.mjs";
+import {
+  buildStudentSignupPayload,
+  extractGoogleSignupProfile,
+  getEmailVerificationPath,
+} from "@/features/auth/authFlowUtils.mjs";
 
 const signupRoleConfigs = {
   student: {
@@ -448,15 +452,10 @@ function SignupFormContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  // Student Specific Form State
-  const [studentCollege, setStudentCollege] = useState("");
-  const [studentGraduationYear, setStudentGraduationYear] = useState("");
-  const [studentCollegeId, setStudentCollegeId] = useState("");
-  const [studentCollegeIdFile, setStudentCollegeIdFile] = useState(null);
-  const [studentCollegeIdPreview, setStudentCollegeIdPreview] = useState(null);
-  const [studentFileError, setStudentFileError] = useState("");
+  // Student Specific Form State (college details completed after login via profile setup)
   const [studentCountryCode, setStudentCountryCode] = useState("+91");
   const [studentPhone, setStudentPhone] = useState("");
+  const [isGoogleSignup, setIsGoogleSignup] = useState(false);
 
   // Student Email Verification State
   const [studentOtp, setStudentOtp] = useState("");
@@ -468,8 +467,6 @@ function SignupFormContent() {
   const [studentVerificationToken, setStudentVerificationToken] = useState("");
   const [studentOtpMsg, setStudentOtpMsg] = useState("");
   const [studentOtpError, setStudentOtpError] = useState("");
-
-  const studentFileInputRef = useRef(null);
 
   // Admin Flow State
   const [adminStep, setAdminStep] = useState(1);
@@ -541,6 +538,28 @@ function SignupFormContent() {
     setAdminStep(2);
     setIsPreviewMode(true);
   };
+
+  // Prefill name and email when Google sign-in profile data is returned
+  useEffect(() => {
+    const googleProfile = extractGoogleSignupProfile(searchParams);
+    if (!googleProfile.isGoogleSignup) return;
+
+    setIsGoogleSignup(true);
+    setPassword("");
+    setConfirmPassword("");
+    if (googleProfile.name) {
+      setFullName((prev) => (prev ? prev : googleProfile.name));
+    }
+    if (googleProfile.email) {
+      setEmail((prev) => {
+        if (prev === googleProfile.email) return prev;
+        setStudentEmailVerified(false);
+        setStudentOtpSent(false);
+        setStudentVerificationToken("");
+        return googleProfile.email;
+      });
+    }
+  }, [searchParams]);
 
   // Cooldown timers
   useEffect(() => {
@@ -635,124 +654,51 @@ function SignupFormContent() {
     }
   };
 
-  const handleStudentCollegeIdSelect = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const allowedTypes = ["image/jpeg", "image/png", "application/pdf"];
-    if (!allowedTypes.includes(file.type)) {
-      setStudentFileError("Only JPG, PNG, and PDF files are allowed.");
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      setStudentFileError("File size must be less than 5MB.");
-      return;
-    }
-
-    setStudentFileError("");
-    setStudentCollegeIdFile(file);
-
-    if (file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        setStudentCollegeIdPreview(uploadEvent.target.result);
-      };
-      reader.readAsDataURL(file);
-    } else {
-      setStudentCollegeIdPreview(null);
-    }
-  };
-
-  const handleRemoveStudentCollegeId = () => {
-    setStudentCollegeIdFile(null);
-    setStudentCollegeIdPreview(null);
-    setStudentFileError("");
-    if (studentFileInputRef.current) {
-      studentFileInputRef.current.value = "";
-    }
-  };
-
   // Standard Student / Company Signup Handler
   const handleSignup = async (e) => {
     e.preventDefault();
     setError("");
 
-    if (password !== confirmPassword) {
-      setError("Passwords do not match");
-      return;
-    }
-
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters long");
-      return;
-    }
-
     if (activeRole === "student") {
-      if (!studentEmailVerified) {
-        setError("Please verify your email address before creating your account.");
+      const validation = buildStudentSignupPayload({
+        fullName,
+        email,
+        countryCode: studentCountryCode,
+        phone: studentPhone,
+        password,
+        confirmPassword,
+        authProvider: isGoogleSignup ? "google" : "local",
+        emailVerified: studentEmailVerified,
+        verificationToken: studentVerificationToken,
+      });
+
+      if (!validation.isValid) {
+        setError(validation.error);
         return;
       }
-
-      if (!studentCollege.trim()) {
-        setError("College or University name is required");
-        return;
-      }
-
-      if (!studentGraduationYear) {
-        setError("Graduation year is required");
-        return;
-      }
-
-      if (!studentCollegeId.trim()) {
-        setError("College ID / Roll Number is required");
-        return;
-      }
-
-      const cleanPhone = studentPhone.trim().replace(/^0+/, "");
-      if (!cleanPhone) {
-        setError("Phone number is required");
-        return;
-      }
-
-      const formattedPhone = `${studentCountryCode}${cleanPhone}`;
 
       setLoading(true);
       try {
-        const formData = new FormData();
-        formData.append("name", fullName.trim());
-        formData.append("email", email.trim().toLowerCase());
-        formData.append("phone", formattedPhone);
-        formData.append("password", password);
-        formData.append("role", "student");
-        formData.append("college", studentCollege.trim());
-        formData.append("graduationYear", String(studentGraduationYear));
-        formData.append("collegeId", studentCollegeId.trim());
-        if (studentVerificationToken) {
-          formData.append("verificationToken", studentVerificationToken);
-        }
-        if (studentCollegeIdFile) {
-          formData.append("collegeIdFile", studentCollegeIdFile);
-        }
-
-        const res = await authService.register(formData);
-        const token = res?.data?.accessToken || res?.data?.token || res?.token;
-        if (token) {
-          localStorage.setItem("showmyskills_token", token);
-          localStorage.setItem(
-            "showmyskills_user",
-            JSON.stringify(res.data?.user || res.data || res.user || { name: fullName, email, role: "student" })
-          );
-        }
-        setTimeout(() => {
-          setLoading(false);
-          router.push(config.dashboardRoute);
-        }, 400);
+        await authService.register(validation.payload);
+        setLoading(false);
+        router.push(config.dashboardRoute);
       } catch (err) {
         setLoading(false);
         setError(err.message || "Failed to create account. Please try again.");
       }
       return;
+    }
+
+    if (!isGoogleSignup) {
+      if (password !== confirmPassword) {
+        setError("Passwords do not match");
+        return;
+      }
+
+      if (password.length < 6) {
+        setError("Password must be at least 6 characters long");
+        return;
+      }
     }
 
     setLoading(true);
@@ -762,7 +708,7 @@ function SignupFormContent() {
         email,
         phone,
         website,
-        password,
+        ...(isGoogleSignup ? { authProvider: "google" } : { password }),
         role: activeRole,
       });
       setTimeout(() => {
@@ -773,6 +719,13 @@ function SignupFormContent() {
       setLoading(false);
       setError(err.message || "Failed to create account. Please try again.");
     }
+  };
+
+  const handleGoogleSignIn = () => {
+    if (activeRole === "admin") return;
+    setError(
+      "Google OAuth sign-in is not configured in this environment. Enter your name and email above with OTP verification to create your account."
+    );
   };
 
   // --- Admin Flow Handlers ---
@@ -1608,6 +1561,25 @@ function SignupFormContent() {
               </p>
             </div>
 
+            {/* Google SSO Notice when prefilled from Google */}
+            {isGoogleSignup && (
+              <div
+                id="google-signup-banner"
+                className="mb-3.5 p-3 rounded-xl bg-[#E6F7F3] border border-[#CDE5E1] flex flex-wrap items-center justify-between gap-2 text-xs text-[#1F5D56]"
+              >
+                <span className="font-medium">
+                  Continuing with Google — no password needed. Verify your email to finish signup.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsGoogleSignup(false)}
+                  className="font-bold underline hover:text-[#007e73] cursor-pointer shrink-0"
+                >
+                  Use password instead
+                </button>
+              </div>
+            )}
+
             {/* Form Inputs Grid */}
             <form onSubmit={handleSignup} className="space-y-3.5">
               {activeRole === "student" ? (
@@ -1721,7 +1693,7 @@ function SignupFormContent() {
                           OTP valid for 10m
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                         <input
                           type="text"
                           maxLength={6}
@@ -1733,7 +1705,7 @@ function SignupFormContent() {
                           }
                           placeholder="••••••"
                           id="student-otp-input"
-                          className="h-[40px] px-3 rounded-lg border border-[#DADADA] bg-white text-center font-mono font-bold text-base tracking-widest text-[#1F2937] focus:outline-none focus:border-[#4B9C93] flex-1"
+                          className="h-[40px] px-3 rounded-lg border border-[#DADADA] bg-white text-center font-mono font-bold text-base tracking-widest text-[#1F2937] focus:outline-none focus:border-[#4B9C93] flex-1 min-w-0"
                         />
                         <button
                           type="button"
@@ -1748,14 +1720,14 @@ function SignupFormContent() {
                     </div>
                   )}
 
-                  {/* Student Field 3: Phone Number with Country Code */}
+                  {/* Student Field 3: Optional Phone Number with Country Code */}
                   <div className="space-y-1">
                     <label htmlFor="student-phone-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                      Phone Number *
+                      Phone Number <span className="text-gray-400 font-normal">(Optional)</span>
                     </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                       {/* Visually separate Country Code Selector */}
-                      <div className="w-[110px] sm:w-[130px] h-[42px] px-2 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all flex items-center shrink-0">
+                      <div className="w-full sm:w-[130px] h-[42px] px-2 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all flex items-center shrink-0">
                         <select
                           id="student-country-code"
                           aria-label="Country Code"
@@ -1789,7 +1761,6 @@ function SignupFormContent() {
                         </svg>
                         <input
                           type="tel"
-                          required
                           id="student-phone-input"
                           value={studentPhone}
                           onChange={(e) => setStudentPhone(e.target.value)}
@@ -1798,143 +1769,6 @@ function SignupFormContent() {
                         />
                       </div>
                     </div>
-                  </div>
-
-                  {/* Student Field 4 & 5: College & Graduation Year (2-column grid) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label htmlFor="student-college-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        College / University *
-                      </label>
-                      <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                        <input
-                          type="text"
-                          required
-                          id="student-college-input"
-                          value={studentCollege}
-                          onChange={(e) => setStudentCollege(e.target.value)}
-                          placeholder="e.g. National Institute of Tech"
-                          className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label htmlFor="student-grad-year-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        Graduation Year *
-                      </label>
-                      <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                        <input
-                          type="number"
-                          required
-                          min={2020}
-                          max={2035}
-                          id="student-grad-year-input"
-                          value={studentGraduationYear}
-                          onChange={(e) => setStudentGraduationYear(e.target.value)}
-                          placeholder="e.g. 2026"
-                          className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Student Field 6: College ID / Roll Number */}
-                  <div className="space-y-1">
-                    <label htmlFor="student-college-id-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                      College ID / Roll Number *
-                    </label>
-                    <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                      <input
-                        type="text"
-                        required
-                        id="student-college-id-input"
-                        value={studentCollegeId}
-                        onChange={(e) => setStudentCollegeId(e.target.value)}
-                        placeholder="e.g. UNI-2022-CS-042"
-                        className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Student Field 7: College ID Document Upload Control */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        College ID Proof <span className="text-gray-400 font-normal">(Optional)</span>
-                      </label>
-                      <span className="text-[11px] text-[#4A5565]">JPG, PNG, PDF ≤ 5MB</span>
-                    </div>
-
-                    <input
-                      type="file"
-                      ref={studentFileInputRef}
-                      accept="image/jpeg,image/png,application/pdf"
-                      onChange={handleStudentCollegeIdSelect}
-                      className="hidden"
-                      id="student-college-id-file-input"
-                    />
-
-                    {!studentCollegeIdFile ? (
-                      <div
-                        onClick={() => studentFileInputRef.current?.click()}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            studentFileInputRef.current?.click();
-                          }
-                        }}
-                        role="button"
-                        tabIndex={0}
-                        aria-label="Upload College ID Document"
-                        className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-[#DADADA] bg-[#F9FAFB] hover:border-[#4B9C93] hover:bg-emerald-50/20 cursor-pointer transition-all"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center text-[#009689] shrink-0">
-                          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="17 8 12 3 7 8" />
-                            <line x1="12" y1="3" x2="12" y2="15" />
-                          </svg>
-                        </div>
-                        <div className="text-left min-w-0">
-                          <p className="text-xs font-semibold text-[#1F2937]">Upload student ID card proof</p>
-                          <p className="text-[11px] text-[#4A5565]">Attach proof for verified badge</p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-3 p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/30">
-                        {studentCollegeIdPreview ? (
-                          <img
-                            src={studentCollegeIdPreview}
-                            alt="ID Preview"
-                            className="w-10 h-10 object-cover rounded border border-emerald-300 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-10 h-10 rounded bg-emerald-100 flex items-center justify-center text-emerald-800 font-bold text-xs shrink-0">
-                            PDF
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1 text-left">
-                          <p className="text-xs font-bold text-[#1F2937] truncate">
-                            {studentCollegeIdFile.name}
-                          </p>
-                          <p className="text-[11px] text-gray-500">
-                            {(studentCollegeIdFile.size / 1024).toFixed(1)} KB •{" "}
-                            <span className="text-emerald-700 font-semibold">Attached</span>
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleRemoveStudentCollegeId}
-                          className="text-xs font-semibold text-red-500 hover:text-red-700 px-2 py-1 rounded cursor-pointer shrink-0"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    )}
-                    {studentFileError && (
-                      <p className="text-xs text-red-500 font-medium">{studentFileError}</p>
-                    )}
                   </div>
                 </>
               ) : (
@@ -2050,92 +1884,94 @@ function SignupFormContent() {
 
             
 
-              {/* Password & Confirm Password Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                    Password
-                  </label>
-                  <div className="flex items-center h-[42px] px-3 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                    <svg
-                      className="w-3.5 h-3.5 text-[#4A5565] shrink-0 opacity-80"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        d="M4.66667 7.33324V4.66636C4.66667 3.78224 5.01786 2.93432 5.64298 2.30915C6.2681 1.68398 7.11595 1.33276 8 1.33276C8.88406 1.33276 9.7319 1.68398 10.357 2.30915C10.9821 2.93432 11.3333 3.78224 11.3333 4.66636V7.33324M4.66667 7.33324H3.33333C2.59695 7.33324 2 7.93025 2 8.66668V13.3337C2 14.0702 2.59695 14.6672 3.33333 14.6672H12.6667C13.403 14.6672 14 14.0702 14 13.3337V8.66668C14 7.93025 13.403 7.33324 12.6667 7.33324H11.3333M4.66667 7.33324H11.3333"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
+              {/* Password & Confirm Password Row (hidden for Google sign-up users) */}
+              {!isGoogleSignup && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
+                      Password
+                    </label>
+                    <div className="flex items-center h-[42px] px-3 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
+                      <svg
+                        className="w-3.5 h-3.5 text-[#4A5565] shrink-0 opacity-80"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                      >
+                        <path
+                          d="M4.66667 7.33324V4.66636C4.66667 3.78224 5.01786 2.93432 5.64298 2.30915C6.2681 1.68398 7.11595 1.33276 8 1.33276C8.88406 1.33276 9.7319 1.68398 10.357 2.30915C10.9821 2.93432 11.3333 3.78224 11.3333 4.66636V7.33324M4.66667 7.33324H3.33333C2.59695 7.33324 2 7.93025 2 8.66668V13.3337C2 14.0702 2.59695 14.6672 3.33333 14.6672H12.6667C13.403 14.6672 14 14.0702 14 13.3337V8.66668C14 7.93025 13.403 7.33324 12.6667 7.33324H11.3333M4.66667 7.33324H11.3333"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full bg-transparent pl-2 pr-1.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
                       />
-                    </svg>
-                    <input
-                      type={showPassword ? "text" : "password"}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full bg-transparent pl-2 pr-1.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      title={showPassword ? "Hide password" : "Show password"}
-                      className="p-1 rounded text-[#4A5565] hover:text-[#1F2937] focus:outline-none focus:ring-1 focus:ring-[#4B9C93] shrink-0 transition-colors cursor-pointer"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        title={showPassword ? "Hide password" : "Show password"}
+                        className="p-1 rounded text-[#4A5565] hover:text-[#1F2937] focus:outline-none focus:ring-1 focus:ring-[#4B9C93] shrink-0 transition-colors cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
 
-                <div className="space-y-1">
-                  <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                    Confirm Password
-                  </label>
-                  <div className="flex items-center h-[42px] px-3 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                    <svg
-                      className="w-3.5 h-3.5 text-[#4A5565] shrink-0 opacity-80"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        d="M4.66667 7.33324V4.66636C4.66667 3.78224 5.01786 2.93432 5.64298 2.30915C6.2681 1.68398 7.11595 1.33276 8 1.33276C8.88406 1.33276 9.7319 1.68398 10.357 2.30915C10.9821 2.93432 11.3333 3.78224 11.3333 4.66636V7.33324M4.66667 7.33324H3.33333C2.59695 7.33324 2 7.93025 2 8.66668V13.3337C2 14.0702 2.59695 14.6672 3.33333 14.6672H12.6667C13.403 14.6672 14 14.0702 14 13.3337V8.66668C14 7.93025 13.403 7.33324 12.6667 7.33324H11.3333M4.66667 7.33324H11.3333"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
+                  <div className="space-y-1">
+                    <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
+                      Confirm Password
+                    </label>
+                    <div className="flex items-center h-[42px] px-3 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
+                      <svg
+                        className="w-3.5 h-3.5 text-[#4A5565] shrink-0 opacity-80"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                      >
+                        <path
+                          d="M4.66667 7.33324V4.66636C4.66667 3.78224 5.01786 2.93432 5.64298 2.30915C6.2681 1.68398 7.11595 1.33276 8 1.33276C8.88406 1.33276 9.7319 1.68398 10.357 2.30915C10.9821 2.93432 11.3333 3.78224 11.3333 4.66636V7.33324M4.66667 7.33324H3.33333C2.59695 7.33324 2 7.93025 2 8.66668V13.3337C2 14.0702 2.59695 14.6672 3.33333 14.6672H12.6667C13.403 14.6672 14 14.0702 14 13.3337V8.66668C14 7.93025 13.403 7.33324 12.6667 7.33324H11.3333M4.66667 7.33324H11.3333"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <input
+                        type={showConfirmPassword ? "text" : "password"}
+                        required
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full bg-transparent pl-2 pr-1.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
                       />
-                    </svg>
-                    <input
-                      type={showConfirmPassword ? "text" : "password"}
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full bg-transparent pl-2 pr-1.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                      aria-label={showConfirmPassword ? "Hide password" : "Show password"}
-                      title={showConfirmPassword ? "Hide password" : "Show password"}
-                      className="p-1 rounded text-[#4A5565] hover:text-[#1F2937] focus:outline-none focus:ring-1 focus:ring-[#4B9C93] shrink-0 transition-colors cursor-pointer"
-                    >
-                      {showConfirmPassword ? (
-                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                        aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+                        title={showConfirmPassword ? "Hide password" : "Show password"}
+                        className="p-1 rounded text-[#4A5565] hover:text-[#1F2937] focus:outline-none focus:ring-1 focus:ring-[#4B9C93] shrink-0 transition-colors cursor-pointer"
+                      >
+                        {showConfirmPassword ? (
+                          <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {error && <p className="text-xs text-red-500 font-medium">{error}</p>}
 
@@ -2172,7 +2008,8 @@ function SignupFormContent() {
             {/* Google SSO Button (Preserved for Student and Company only) */}
             <button
               type="button"
-              onClick={() => router.push(config.dashboardRoute)}
+              id="signup-google-btn"
+              onClick={handleGoogleSignIn}
               className="w-full h-[46px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
             >
               <svg

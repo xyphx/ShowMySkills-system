@@ -75,12 +75,20 @@ const userSchema = new mongoose.Schema(
     },
     phone: {
       type: String,
-      required: true,
+      default: '',
       trim: true,
+    },
+    authProvider: {
+      type: String,
+      enum: ['local', 'google'],
+      default: 'local',
     },
     password: {
       type: String,
-      required: true,
+      required: function () {
+        return this.authProvider !== 'google';
+      },
+      default: null,
     },
     role: {
       type: String,
