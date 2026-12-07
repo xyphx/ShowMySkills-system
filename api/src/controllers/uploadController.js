@@ -1,8 +1,37 @@
+import mongoose from 'mongoose';
 import { formatFileUrl, validateUploadedFile } from '../services/uploadService.js';
 import { storageService } from '../services/storageService.js';
 import User from '../models/User.js';
 import Internship from '../models/Internship.js';
+import Application from '../models/Application.js';
 import { validateResumeUploadMetadata } from '../utils/applicationQuestions.js';
+
+export const isResumeReferencedByApplication = async (userId, resumeUrl) => {
+  if (!resumeUrl || typeof resumeUrl !== 'string' || !resumeUrl.trim()) return false;
+  const isMocked = Application.exists !== mongoose.Model.exists;
+  if (mongoose.connection?.readyState !== 1 && !isMocked) return false;
+  const match = await Application.exists({
+    student: userId,
+    $or: [
+      { 'candidateSnapshot.resumeUrl': resumeUrl },
+      { 'basicDetails.resumeUrl': resumeUrl },
+    ],
+  });
+  return Boolean(match);
+};
+
+const deleteFromStorageAllowingMissing = async ({ fileId, userId }) => {
+  if (!fileId) return { deleted: false, skipped: true };
+  try {
+    await storageService.deleteFile({ fileId, userId });
+    return { deleted: true };
+  } catch (err) {
+    if (err?.statusCode === 404) {
+      return { deleted: false, notFound: true };
+    }
+    throw err;
+  }
+};
 
 const requireAuthenticatedUserId = (req, res) => {
   if (!req.user || !req.user.id) {
@@ -131,6 +160,7 @@ const deleteUserMedia = async ({
   clearFields,
   notFoundMessage,
   successMessage,
+  shouldDeleteFromStorage = null,
 }) => {
   try {
     const userId = requireAuthenticatedUserId(req, res);
@@ -146,8 +176,17 @@ const deleteUserMedia = async ({
       return res.status(404).json({ success: false, message: notFoundMessage });
     }
 
+    let preservedForApplication = false;
     if (fileId) {
-      await storageService.deleteFile({ fileId, userId });
+      const allowStorageDelete =
+        typeof shouldDeleteFromStorage === 'function'
+          ? await shouldDeleteFromStorage(user, userId)
+          : true;
+      if (allowStorageDelete) {
+        await deleteFromStorageAllowingMissing({ fileId, userId });
+      } else {
+        preservedForApplication = true;
+      }
     }
 
     await User.findByIdAndUpdate(userId, { $set: clearFields });
@@ -156,8 +195,9 @@ const deleteUserMedia = async ({
       success: true,
       message: successMessage,
       data: {
-        deletedFileId: fileId || null,
+        deletedFileId: preservedForApplication ? null : fileId || null,
         legacyRecordCleared: !fileId && Boolean(url),
+        ...(preservedForApplication ? { preservedForSubmittedApplication: true } : {}),
       },
     });
   } catch (error) {
@@ -268,12 +308,14 @@ export const uploadController = {
       }
 
       let previousResumeFileId = null;
+      let previousResumeUrl = '';
       if (!isApplicationScoped) {
-        const existingUser = await User.findById(userId).select('resumeFileId').lean();
+        const existingUser = await User.findById(userId).select('resumeUrl resumeFileId').lean();
         if (!existingUser) {
           return res.status(404).json({ success: false, message: 'User not found' });
         }
         previousResumeFileId = existingUser.resumeFileId || null;
+        previousResumeUrl = existingUser.resumeUrl || '';
       }
 
       const uploaded = await storageService.uploadFile({
@@ -327,11 +369,14 @@ export const uploadController = {
       }
 
       if (!isApplicationScoped && previousResumeFileId && previousResumeFileId !== uploaded.fileId) {
-        await storageService.deleteSupersededFile({
-          fileId: previousResumeFileId,
-          userId,
-          context: 'resume_replace',
-        });
+        const referencedByApp = await isResumeReferencedByApplication(userId, previousResumeUrl);
+        if (!referencedByApp) {
+          await storageService.deleteSupersededFile({
+            fileId: previousResumeFileId,
+            userId,
+            context: 'resume_replace',
+          });
+        }
       }
 
       return res.status(201).json({
@@ -363,6 +408,8 @@ export const uploadController = {
       },
       notFoundMessage: 'No resume found to delete',
       successMessage: 'Resume deleted successfully',
+      shouldDeleteFromStorage: async (user, userId) =>
+        !(await isResumeReferencedByApplication(userId, user.resumeUrl)),
     }),
 
   // Upload or replace company brand logo
@@ -675,9 +722,9 @@ export const uploadController = {
       }
 
       if (internship.posterImageFileId) {
-        await storageService.deleteFile({
+        await deleteFromStorageAllowingMissing({
           fileId: internship.posterImageFileId,
-          userId,
+          userId: internship.postedBy?.toString() || userId,
         });
       }
 
@@ -721,6 +768,12 @@ export const uploadController = {
             { collegeIdDocumentFileId: fileId },
             { 'companyProfile.logoFileId': fileId },
             { 'companyProfile.backgroundImageFileId': fileId },
+            { 'applicationResumes.fileId': fileId },
+            { 'certifications.certificateFileId': fileId },
+            { 'achievements.proofFileId': fileId },
+            { 'projects.fileId': fileId },
+            { 'companyProfile.awards.certificateFileId': fileId },
+            { 'companyProfile.certifications.certificateFileId': fileId },
           ],
         }),
         Internship.findOne({
@@ -750,7 +803,29 @@ export const uploadController = {
         });
       }
 
-      await storageService.deleteFile({ fileId, userId });
+      const matchedAppResume = Array.isArray(referencedUser?.applicationResumes)
+        ? referencedUser.applicationResumes.find((entry) => entry?.fileId === fileId)
+        : null;
+      const resumeUrlToCheck =
+        referencedUser?.resumeFileId === fileId
+          ? referencedUser.resumeUrl
+          : matchedAppResume?.url || '';
+      if (
+        referencedUser &&
+        resumeUrlToCheck &&
+        (await isResumeReferencedByApplication(referencedUser._id, resumeUrlToCheck))
+      ) {
+        return res.status(409).json({
+          success: false,
+          message: 'Cannot delete a resume file that is still referenced by submitted applications',
+        });
+      }
+
+      const storageOwnerId =
+        referencedInternship?.postedBy?.toString() ||
+        referencedUser?._id?.toString() ||
+        userId;
+      await deleteFromStorageAllowingMissing({ fileId, userId: storageOwnerId });
 
       // Clear matching DB references if present
       if (referencedUser) {
@@ -777,6 +852,11 @@ export const uploadController = {
         }
         if (Object.keys(clearUpdate).length > 0) {
           await User.findByIdAndUpdate(referencedUser._id, { $set: clearUpdate });
+        }
+        if (matchedAppResume) {
+          await User.findByIdAndUpdate(referencedUser._id, {
+            $pull: { applicationResumes: { fileId } },
+          });
         }
       }
 

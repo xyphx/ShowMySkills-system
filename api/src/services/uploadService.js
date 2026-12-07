@@ -57,7 +57,21 @@ export const UPLOAD_RULES = {
     allowedExts: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
     errorMessage: 'Unsupported file format. Only PDF, JPEG, PNG, and WebP files are allowed for attachments.',
   },
+  projectMedia: {
+    label: 'project media',
+    maxSizeBytes: 10 * MB,
+    allowedMimes: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+    allowedExts: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    errorMessage:
+      'Unsupported file format. Only PDF, JPEG, PNG, and WebP files are allowed for project media.',
+  },
 };
+
+export const MEDIA_UPLOAD_TYPE_TO_CATEGORY = Object.freeze({
+  avatar: 'avatar',
+  resume: 'resume',
+  'project-media': 'projectMedia',
+});
 
 const createFileFilter = (categoryKey) => {
   const rule = UPLOAD_RULES[categoryKey];
@@ -68,8 +82,8 @@ const createFileFilter = (categoryKey) => {
       return cb(err);
     }
 
-    if (file.originalname) {
-      const ext = path.extname(file.originalname).toLowerCase();
+    if (file.originalname || categoryKey === 'projectMedia') {
+      const ext = path.extname(file.originalname || '').toLowerCase();
       if (!ext || !rule.allowedExts.includes(ext)) {
         const err = new Error(rule.errorMessage);
         err.statusCode = 400;
@@ -117,7 +131,11 @@ export const uploadInternshipPoster = createUploader('internshipPoster');
 // Centralized Object Storage In-Memory Upload (used by /api/media/upload)
 export const uploadMemory = multer({
   storage: memoryStorage,
-  limits: { fileSize: 25 * MB }, // 25MB
+  limits: {
+    fileSize: UPLOAD_RULES.projectMedia.maxSizeBytes, // 10MB max across allowed media categories
+    files: 1,
+  },
+  fileFilter: createFileFilter('projectMedia'),
 });
 
 /**
@@ -162,7 +180,7 @@ export const handleSingleUpload = (multerInstance, fieldName = 'file') => {
 /**
  * Validate non-empty uploaded file in memory or legacy mock file in tests.
  */
-export const validateUploadedFile = (file, categoryKey) => {
+export const validateUploadedFile = (file, categoryKey, { requireExtension = false } = {}) => {
   if (!file) {
     return { valid: false, statusCode: 400, message: 'No file provided.' };
   }
@@ -184,8 +202,8 @@ export const validateUploadedFile = (file, categoryKey) => {
     if (!rule.allowedMimes.includes(file.mimetype)) {
       return { valid: false, statusCode: 400, message: rule.errorMessage };
     }
-    if (file.originalname) {
-      const ext = path.extname(file.originalname).toLowerCase();
+    if (file.originalname || requireExtension || categoryKey === 'projectMedia' || categoryKey === 'resume') {
+      const ext = path.extname(file.originalname || '').toLowerCase();
       if (!ext || !rule.allowedExts.includes(ext)) {
         return { valid: false, statusCode: 400, message: rule.errorMessage };
       }

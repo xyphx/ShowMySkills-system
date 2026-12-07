@@ -95,6 +95,7 @@ function CompanyApplicationsContent() {
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
   });
   const [customDepartment, setCustomDepartment] = useState("");
@@ -270,7 +271,7 @@ function CompanyApplicationsContent() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(file.type)) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       alert("Invalid format. Please upload JPEG, PNG, or WebP.");
       return;
     }
@@ -284,8 +285,14 @@ function CompanyApplicationsContent() {
     try {
       const res = await uploadService.uploadInternshipPoster(file);
       const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || res?.fileId || "";
       if (url) {
-        setPostForm((prev) => ({ ...prev, posterImage: url, posterUploading: false }));
+        setPostForm((prev) => ({
+          ...prev,
+          posterImage: url,
+          posterImageFileId: fileId,
+          posterUploading: false,
+        }));
       } else {
         throw new Error("No URL returned from upload");
       }
@@ -431,6 +438,7 @@ function CompanyApplicationsContent() {
       stipendText,
       stipend: stipendText,
       posterImage: postForm.posterImage || "",
+      posterImageFileId: postForm.posterImage ? postForm.posterImageFileId || "" : "",
       status: "active",
     };
 
@@ -470,6 +478,7 @@ function CompanyApplicationsContent() {
       stipendMax: "",
       description: "",
       posterImage: "",
+      posterImageFileId: "",
       posterUploading: false,
     });
     setCustomDepartment("");
@@ -1435,7 +1444,13 @@ function CompanyApplicationsContent() {
                         />
                         <button
                           type="button"
-                          onClick={() => setPostForm((prev) => ({ ...prev, posterImage: "" }))}
+                          onClick={() =>
+                            setPostForm((prev) => ({
+                              ...prev,
+                              posterImage: "",
+                              posterImageFileId: "",
+                            }))
+                          }
                           className="absolute top-2 right-2 p-1.5 rounded-lg bg-gray-900/70 hover:bg-gray-900 text-white text-xs cursor-pointer"
                           title="Remove Poster"
                         >
