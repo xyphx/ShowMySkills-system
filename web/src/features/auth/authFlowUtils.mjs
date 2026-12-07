@@ -16,6 +16,58 @@ export function getEmailVerificationPath(email) {
   return `/verify-email?email=${encodeURIComponent(String(email || "").trim())}`;
 }
 
+export function getRoleDashboardRoute(role = "student") {
+  const normalized = String(role || "student").trim().toLowerCase();
+  switch (normalized) {
+    case "company":
+      return "/company/dashboard";
+    case "college":
+      return "/college/dashboard";
+    case "admin":
+      return "/admin/dashboard";
+    case "student":
+    default:
+      return "/student/internships";
+  }
+}
+
+export function buildGoogleOAuthStartUrl({
+  apiBaseUrl,
+  role = "student",
+  intent = "login",
+  origin = "",
+}) {
+  const normalizedRole = String(role || "student").trim().toLowerCase();
+  if (normalizedRole === "admin") {
+    throw new Error("Google sign-in is not allowed for Administrator accounts.");
+  }
+  const cleanBase = String(apiBaseUrl || "").replace(/\/$/, "");
+  const params = new URLSearchParams({
+    role: normalizedRole,
+    intent: intent === "signup" ? "signup" : "login",
+  });
+  if (origin) {
+    params.set("origin", origin);
+  }
+  return `${cleanBase}/auth/google/start?${params.toString()}`;
+}
+
+export function resolveGoogleCallbackParams(searchParams) {
+  if (!searchParams) {
+    return { googleCode: "", googleError: "" };
+  }
+  const read = (key) => {
+    if (typeof searchParams.get === "function") {
+      return searchParams.get(key) || "";
+    }
+    return searchParams[key] || "";
+  };
+  return {
+    googleCode: String(read("googleCode") || "").trim(),
+    googleError: String(read("googleError") || "").trim(),
+  };
+}
+
 export function extractGoogleSignupProfile(source) {
   if (!source) {
     return { isGoogleSignup: false, name: "", email: "" };

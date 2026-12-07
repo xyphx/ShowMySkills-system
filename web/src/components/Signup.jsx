@@ -3,10 +3,13 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
 import { normalizeEmailInput } from '@/features/auth/authFlowUtils.mjs';
+import { authService } from '@/services/apiClient';
 
 export function Signup({ role, config }) {
   const [formData, setFormData] = useState({});
   const [showPasswords, setShowPasswords] = useState({});
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleError, setGoogleError] = useState('');
 
   const togglePasswordVisibility = (fieldName) => {
     setShowPasswords((prev) => ({
@@ -24,6 +27,19 @@ export function Signup({ role, config }) {
   const handleSubmit = (e) => {
     e.preventDefault();
     console.log('Submitted data for role:', role, formData);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setGoogleError('');
+    setGoogleLoading(true);
+    try {
+      await authService.startGoogleAuth({ role, intent: 'signup' });
+    } catch (err) {
+      setGoogleLoading(false);
+      setGoogleError(
+        err?.message || 'Google sign-in is unavailable right now.'
+      );
+    }
   };
 
   return (
@@ -94,7 +110,20 @@ export function Signup({ role, config }) {
                 const isVisible = Boolean(showPasswords[field.name]);
                 const inputType = isPassword ? (isVisible ? 'text' : 'password') : field.type;
 
-                return (
+                const handleGoogleSignIn = async () => {
+    setGoogleError('');
+    setGoogleLoading(true);
+    try {
+      await authService.startGoogleAuth({ role, intent: 'signup' });
+    } catch (err) {
+      setGoogleLoading(false);
+      setGoogleError(
+        err?.message || 'Google sign-in is unavailable right now.'
+      );
+    }
+  };
+
+  return (
                   <div key={index} className="flex flex-col space-y-1">
                     <label className="text-xs font-semibold text-slate-700">{field.label}</label>
                     <div className="relative flex items-center">
@@ -143,8 +172,17 @@ export function Signup({ role, config }) {
               <div className="flex-grow border-t border-slate-200"></div>
             </div>
 
-            <button className="w-full flex items-center justify-center space-x-2 py-2.5 border border-slate-200 rounded-xl hover:bg-slate-50 transition text-sm font-medium text-slate-700">
-              <span>Sign in with Google</span>
+            {googleError && (
+              <p className="text-xs text-red-500 font-medium mb-2">{googleError}</p>
+            )}
+
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={googleLoading}
+              className="w-full flex items-center justify-center space-x-2 py-2.5 border border-slate-200 rounded-xl hover:bg-slate-50 transition text-sm font-medium text-slate-700 disabled:opacity-70 cursor-pointer"
+            >
+              <span>{googleLoading ? 'Connecting to Google...' : 'Sign in with Google'}</span>
             </button>
           </div>
 

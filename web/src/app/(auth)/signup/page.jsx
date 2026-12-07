@@ -12,6 +12,7 @@ import {
   getEmailVerificationPath,
   normalizeEmailInput,
 } from "@/features/auth/authFlowUtils.mjs";
+import { useGoogleAuthCallback } from "@/features/auth/useGoogleAuthCallback";
 
 const signupRoleConfigs = {
   student: {
@@ -452,7 +453,17 @@ function SignupFormContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useGoogleAuthCallback({
+    searchParams,
+    router,
+    activeRole,
+    basePath: "/signup",
+    setError,
+    setGoogleLoading,
+  });
 
   // Student Specific Form State (college details completed after login via profile setup)
   const [studentCountryCode, setStudentCountryCode] = useState("+91");
@@ -726,11 +737,26 @@ function SignupFormContent() {
     }
   };
 
-  const handleGoogleSignIn = () => {
-    if (activeRole === "admin") return;
-    setError(
-      "Google OAuth sign-in is not configured in this environment. Enter your name and email above with OTP verification to create your account."
-    );
+  const handleGoogleSignIn = async () => {
+    if (activeRole === "admin") {
+      setError("Google sign-in is not allowed for Administrator accounts.");
+      return;
+    }
+
+    setError("");
+    setGoogleLoading(true);
+    try {
+      await authService.startGoogleAuth({
+        role: activeRole,
+        intent: "signup",
+      });
+    } catch (err) {
+      setGoogleLoading(false);
+      setError(
+        err?.message ||
+          "Google OAuth sign-in is unavailable right now. Enter your name and email above with OTP verification to create your account."
+      );
+    }
   };
 
   // --- Admin Flow Handlers ---
@@ -2017,8 +2043,9 @@ function SignupFormContent() {
             <button
               type="button"
               id="signup-google-btn"
+              disabled={loading || googleLoading}
               onClick={handleGoogleSignIn}
-              className="w-full h-[46px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
+              className="w-full h-[46px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-70"
             >
               <svg
                 width="20"
@@ -2045,7 +2072,7 @@ function SignupFormContent() {
                 />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Sign in with Google
+                {googleLoading ? "Connecting to Google..." : "Sign in with Google"}
               </span>
             </button>
           </div>

@@ -72,6 +72,22 @@ export const generateTokenPair = async (user) => {
 const SAFE_USER_SELECT =
   '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
 
+function sanitizeAuthenticatedUserResponse(user, tokens) {
+  const userObj = user.toObject();
+  delete userObj.password;
+  delete userObj.refreshTokens;
+  delete userObj.emailVerificationOtp;
+  delete userObj.emailVerificationOtpExpires;
+  delete userObj.passwordResetOtp;
+  delete userObj.passwordResetOtpExpires;
+
+  return {
+    id: user._id.toString(),
+    ...userObj,
+    ...tokens,
+  };
+}
+
 async function resolveActorContext(userId, options = {}) {
   const isFindByIdMocked = User.findById !== mongoose.Model.findById;
   let existingUser = null;
@@ -207,20 +223,196 @@ export const userService = {
     }
 
     const tokens = await generateTokenPair(user);
+    return sanitizeAuthenticatedUserResponse(user, tokens);
+  },
 
-    const userObj = user.toObject();
-    delete userObj.password;
-    delete userObj.refreshTokens;
-    delete userObj.emailVerificationOtp;
-    delete userObj.emailVerificationOtpExpires;
-    delete userObj.passwordResetOtp;
-    delete userObj.passwordResetOtpExpires;
+  authenticateWithGoogleProfile: async ({
+    googleSub,
+    email,
+    emailVerified = false,
+    name = '',
+    role = 'student',
+    issueTokens = true,
+  }) => {
+    if (!googleSub || !email || emailVerified !== true) {
+      const error = new Error('Verified Google email identity is required.');
+      error.statusCode = 401;
+      error.code = 'GOOGLE_EMAIL_NOT_VERIFIED';
+      error.exposeMessage = true;
+      throw error;
+    }
 
-    return {
-      id: user._id.toString(),
-      ...userObj,
-      ...tokens,
-    };
+    const normalizedRole = String(role || 'student').trim().toLowerCase();
+    if (normalizedRole === 'admin') {
+      const error = new Error(
+        'Google sign-in is not allowed for Administrator accounts. Please sign in with your admin email and password.'
+      );
+      error.statusCode = 403;
+      error.code = 'GOOGLE_ADMIN_FORBIDDEN';
+      error.exposeMessage = true;
+      throw error;
+    }
+    if (!['student', 'company', 'college'].includes(normalizedRole)) {
+      const error = new Error('Unsupported account role for Google sign-in.');
+      error.statusCode = 400;
+      error.code = 'UNSUPPORTED_ROLE';
+      error.exposeMessage = true;
+      throw error;
+    }
+
+    const isMockedDb =
+      User.findOne !== mongoose.Model.findOne || User.create !== mongoose.Model.create;
+    if (mongoose.connection.readyState !== 1 && !isMockedDb) {
+      const error = new Error('Database service is temporarily unavailable');
+      error.statusCode = 503;
+      error.isDatabaseError = true;
+      throw error;
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const byGoogleId = await User.findOne({ googleId: googleSub });
+    const byEmail = await User.findOne({ email: normalizedEmail });
+
+    if (
+      byGoogleId &&
+      byEmail &&
+      byGoogleId._id?.toString() !== byEmail._id?.toString()
+    ) {
+      const error = new Error('Google account conflicts with another registered user.');
+      error.statusCode = 409;
+      error.code = 'GOOGLE_ACCOUNT_CONFLICT';
+      error.exposeMessage = true;
+      throw error;
+    }
+
+    let user = byGoogleId || byEmail;
+
+    if (user) {
+      const actualRole = String(user.role || '').trim().toLowerCase();
+      if (actualRole === 'admin') {
+        const error = new Error(
+          'Google sign-in is not allowed for Administrator accounts. Please sign in with your admin email and password.'
+        );
+        error.statusCode = 403;
+        error.code = 'GOOGLE_ADMIN_FORBIDDEN';
+        error.exposeMessage = true;
+        throw error;
+      }
+
+      if (user.authProvider !== 'google') {
+        const message = user.emailVerified
+          ? 'This email is already registered with email and password sign-in. Please log in with your password.'
+          : 'An unverified account already exists with this email. Please verify your email and sign in with your password.';
+        const error = new Error(message);
+        error.statusCode = 409;
+        error.code = 'LOCAL_ACCOUNT_EXISTS';
+        error.exposeMessage = true;
+        throw error;
+      }
+
+      if (user.googleId && user.googleId !== googleSub) {
+        const error = new Error('Google account identity mismatch for this email.');
+        error.statusCode = 403;
+        error.code = 'GOOGLE_IDENTITY_MISMATCH';
+        error.exposeMessage = true;
+        throw error;
+      }
+
+      if (actualRole !== normalizedRole) {
+        const article = normalizedRole === 'admin' ? 'an' : 'a';
+        const roleLabel = normalizedRole.charAt(0).toUpperCase() + normalizedRole.slice(1);
+        const error = new Error(
+          `This account is not registered as ${article} ${roleLabel} account. Choose the correct account type.`
+        );
+        error.statusCode = 403;
+        error.code = 'ROLE_MISMATCH';
+        error.exposeMessage = true;
+        throw error;
+      }
+
+      let modified = false;
+      if (!user.googleId) {
+        user.googleId = googleSub;
+        modified = true;
+      }
+      if (!user.emailVerified) {
+        user.emailVerified = true;
+        modified = true;
+      }
+      if (modified && typeof user.save === 'function') {
+        await user.save();
+      }
+    } else {
+      const trimmedProfileName = typeof name === 'string' ? name.trim() : '';
+      const resolvedName =
+        trimmedProfileName ||
+        (normalizedRole === 'company'
+          ? 'Partner Company'
+          : normalizedRole === 'college'
+          ? 'Partner Institution'
+          : 'New Student');
+
+      const userPayload = {
+        name: resolvedName,
+        email: normalizedEmail,
+        phone: '',
+        authProvider: 'google',
+        googleId: googleSub,
+        password: null,
+        role: normalizedRole,
+        roleTag: normalizedRole === 'student' ? 'Regular Student' : null,
+        emailVerified: true,
+      };
+
+      if (normalizedRole === 'company') {
+        userPayload.companyProfile = {
+          companyName: resolvedName,
+          website: '',
+        };
+      } else if (normalizedRole === 'college') {
+        userPayload.collegeProfile = {
+          collegeName: resolvedName,
+          website: '',
+        };
+      }
+
+      user = await User.create(userPayload);
+    }
+
+    if (!issueTokens) {
+      return sanitizeAuthenticatedUserResponse(user, {});
+    }
+
+    const tokens = await generateTokenPair(user);
+    return sanitizeAuthenticatedUserResponse(user, tokens);
+  },
+
+  issueSessionForGoogleUserId: async (userId) => {
+    const isMockedDb = User.findById !== mongoose.Model.findById;
+    if (mongoose.connection.readyState !== 1 && !isMockedDb) {
+      const error = new Error('Database service is temporarily unavailable');
+      error.statusCode = 503;
+      error.isDatabaseError = true;
+      throw error;
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      const error = new Error('Account not found for Google sign-in.');
+      error.statusCode = 404;
+      error.code = 'USER_NOT_FOUND';
+      throw error;
+    }
+
+    if (String(user.role || '').trim().toLowerCase() === 'admin' || user.authProvider !== 'google') {
+      const error = new Error('Google sign-in is not allowed for this account.');
+      error.statusCode = 403;
+      error.code = 'GOOGLE_AUTH_FORBIDDEN';
+      throw error;
+    }
+
+    const tokens = await generateTokenPair(user);
+    return sanitizeAuthenticatedUserResponse(user, tokens);
   },
 
   refreshAccessToken: async (refreshToken) => {

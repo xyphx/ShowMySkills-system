@@ -4,7 +4,10 @@
  * enforces fast failover timeouts, and provides fallback data when backend is not running.
  */
 
-import { clearStudentProfileReminderDismissal } from "../features/auth/authFlowUtils.mjs";
+import {
+  clearStudentProfileReminderDismissal,
+  buildGoogleOAuthStartUrl,
+} from "../features/auth/authFlowUtils.mjs";
 
 export const getApiBaseUrl = () => {
   if (typeof window !== "undefined") {
@@ -177,6 +180,7 @@ export async function apiRequest(endpoint, method = "GET", body = null, customHe
       !formattedEndpoint.includes("/auth/login") &&
       !formattedEndpoint.includes("/auth/register") &&
       !formattedEndpoint.includes("/auth/refresh") &&
+      !formattedEndpoint.includes("/auth/google") &&
       tokenStorage.getRefreshToken()
     ) {
       try {
@@ -470,6 +474,48 @@ export const authService = {
 
   resetPassword: async (email, otp, newPassword) => {
     return apiRequest("/auth/reset-password", "POST", { email, otp, newPassword });
+  },
+
+  startGoogleAuth: async ({ role = "student", intent = "login" } = {}) => {
+    const normalizedRole = String(role || "student").trim().toLowerCase();
+    if (normalizedRole === "admin") {
+      throw new Error("Google sign-in is not allowed for Administrator accounts.");
+    }
+
+    const statusRes = await apiRequest("/auth/google/status", "GET");
+    if (!statusRes?.data?.configured) {
+      throw new Error(
+        statusRes?.message ||
+          "Google sign-in is not configured in this environment."
+      );
+    }
+
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "";
+    const startUrl = buildGoogleOAuthStartUrl({
+      apiBaseUrl: getApiBaseUrl(),
+      role: normalizedRole,
+      intent,
+      origin,
+    });
+
+    if (typeof window !== "undefined") {
+      window.location.assign(startUrl);
+    }
+    return { redirected: true, url: startUrl };
+  },
+
+  exchangeGoogleCode: async (code) => {
+    const res = await apiRequest("/auth/google/exchange", "POST", { code });
+    if (res?.data) {
+      clearStudentProfileReminderDismissal();
+      tokenStorage.setTokens({
+        accessToken: res.data.accessToken || res.data.token,
+        refreshToken: res.data.refreshToken,
+      });
+      storeUserProfile(res.data);
+    }
+    return res;
   },
 };
 

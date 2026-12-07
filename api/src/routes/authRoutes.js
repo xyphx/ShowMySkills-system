@@ -533,4 +533,86 @@ router.post('/logout', authController.logout);
  */
 router.post('/logout-all', authMiddleware, authController.logoutAll);
 
+/**
+ * @openapi
+ * /api/auth/google/status:
+ *   get:
+ *     summary: Check whether Google OAuth sign-in is configured
+ *     tags:
+ *       - Authentication
+ *     responses:
+ *       200:
+ *         description: Google OAuth is configured
+ *       503:
+ *         description: Google OAuth is not configured
+ */
+router.get('/google/status', authController.googleStatus);
+
+/**
+ * @openapi
+ * /api/auth/google/start:
+ *   get:
+ *     summary: Initiate Google OAuth 2.0 PKCE authorization flow
+ *     tags:
+ *       - Authentication
+ *     parameters:
+ *       - in: query
+ *         name: role
+ *         schema:
+ *           type: string
+ *           enum: [student, company, college]
+ *       - in: query
+ *         name: intent
+ *         schema:
+ *           type: string
+ *           enum: [login, signup]
+ *     responses:
+ *       302:
+ *         description: Redirects to Google Accounts OAuth consent screen
+ *       403:
+ *         description: Admin role forbidden from Google sign-in
+ *       503:
+ *         description: Google OAuth is not configured
+ */
+router.get('/google/start', authRateLimiter, authController.googleStart);
+
+/**
+ * @openapi
+ * /api/auth/google/callback:
+ *   get:
+ *     summary: Handle Google OAuth 2.0 callback, verify ID token, and issue one-time handoff code
+ *     tags:
+ *       - Authentication
+ *     responses:
+ *       302:
+ *         description: Redirects back to frontend with handoff code or safe error message
+ */
+router.get('/google/callback', authRateLimiter, authController.googleCallback);
+
+/**
+ * @openapi
+ * /api/auth/google/exchange:
+ *   post:
+ *     summary: Exchange single-use Google handoff code for ShowMySkills access and refresh tokens
+ *     tags:
+ *       - Authentication
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - code
+ *             properties:
+ *               code:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Google authentication succeeded and tokens returned
+ *       401:
+ *         description: Invalid, expired, or replayed handoff code
+ */
+router.post('/google/exchange', authRateLimiter, authController.googleExchange);
+
 export default router;

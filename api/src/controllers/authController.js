@@ -1,4 +1,8 @@
 import { userService } from '../services/userService.js';
+import {
+  googleAuthService,
+  GOOGLE_OAUTH_COOKIE_NAME,
+} from '../services/googleAuthService.js';
 
 export const authController = {
   login: async (req, res, next) => {
@@ -161,6 +165,88 @@ export const authController = {
           ? 'All other active sessions have been signed out.'
           : 'All active sessions have been signed out.',
         data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  googleStatus: (req, res) => {
+    const status = googleAuthService.getConfigStatus();
+    if (!status.configured) {
+      return res.status(503).json({
+        success: false,
+        code: status.code,
+        message: status.message,
+        data: { configured: false },
+      });
+    }
+    res.json({
+      success: true,
+      data: { configured: true },
+    });
+  },
+
+  googleStart: (req, res, next) => {
+    try {
+      const { role, intent, origin } = req.query;
+      const { authUrl, cookieToken } = googleAuthService.startOAuthFlow({
+        role,
+        intent,
+        clientOrigin: origin,
+      });
+
+      const isSecure =
+        process.env.NODE_ENV === 'production' ||
+        req.secure ||
+        req.headers['x-forwarded-proto'] === 'https';
+
+      res.cookie(GOOGLE_OAUTH_COOKIE_NAME, cookieToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecure,
+        path: '/api/auth/google',
+        maxAge: 10 * 60 * 1000,
+      });
+
+      res.redirect(302, authUrl);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  googleCallback: async (req, res, next) => {
+    try {
+      const isSecure =
+        process.env.NODE_ENV === 'production' ||
+        req.secure ||
+        req.headers['x-forwarded-proto'] === 'https';
+
+      res.clearCookie(GOOGLE_OAUTH_COOKIE_NAME, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecure,
+        path: '/api/auth/google',
+      });
+
+      const { redirectUrl } = await googleAuthService.handleCallback({
+        query: req.query,
+        cookieHeader: req.headers.cookie || '',
+      });
+
+      res.redirect(302, redirectUrl);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  googleExchange: async (req, res, next) => {
+    try {
+      const { code } = req.body || {};
+      const userSession = await googleAuthService.exchangeHandoffCode(code);
+      res.json({
+        success: true,
+        data: userSession,
       });
     } catch (error) {
       next(error);

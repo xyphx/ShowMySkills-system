@@ -83,6 +83,11 @@ const userSchema = new mongoose.Schema(
       enum: ['local', 'google'],
       default: 'local',
     },
+    googleId: {
+      type: String,
+      default: null,
+      index: true,
+    },
     password: {
       type: String,
       required: function () {
