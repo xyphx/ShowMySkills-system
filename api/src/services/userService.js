@@ -61,7 +61,7 @@ export const generateTokenPair = async (user) => {
   validTokens.push({ token: refreshToken, expiresAt, createdAt: now });
   user.refreshTokens = validTokens.slice(-10);
 
-  await user.save();
+  await user.save({ validateModifiedOnly: true });
 
   return {
     accessToken,
@@ -132,7 +132,7 @@ async function applyPasswordChangeIfRequested(userId, data, existingUser = null)
   }
 
   userDoc.password = await bcrypt.hash(newPass, 10);
-  await userDoc.save();
+  await userDoc.save({ validateModifiedOnly: true });
 }
 
 export const userService = {
@@ -173,7 +173,7 @@ export const userService = {
       throw dbErr;
     }
 
-    if (!user) {
+    if (!user || typeof user.password !== 'string' || !user.password) {
       const error = new Error('Email or password is incorrect.');
       error.statusCode = 401;
       throw error;
@@ -600,7 +600,7 @@ export const userService = {
     const otp = generateOtp();
     user.passwordResetOtp = otp;
     user.passwordResetOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     try {
       await emailService.sendVerificationOtp(normalizedEmail, otp);
@@ -655,7 +655,7 @@ export const userService = {
     user.password = await bcrypt.hash(newPassword, 10);
     user.passwordResetOtp = null;
     user.passwordResetOtpExpires = null;
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     return { success: true, message: 'Password updated successfully. You can now log in.' };
   },
@@ -694,7 +694,7 @@ export const userService = {
       user.refreshTokens = [];
     }
 
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     return {
       activeSessionCount: user.refreshTokens.length,

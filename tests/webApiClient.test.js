@@ -246,3 +246,45 @@ test("planService calls role-specific endpoints and provides resilient fallback"
   assert.equal(calls[0].options.headers.Authorization, "Bearer admin-jwt");
   assert.deepEqual(JSON.parse(calls[0].options.body), { price: "499" });
 });
+
+test("authService.login rejects malformed 200 payload missing accessToken and emits user-updated on valid login", async (t) => {
+  tokenStorage.clearTokens();
+  local.removeItem("user");
+
+  globalThis.fetch = async () => Response.json({ success: true, data: { id: "u1", email: "a@b.test" } });
+  await assert.rejects(
+    () => authService.login("a@b.test", "secret", "student"),
+    /access token/i
+  );
+  assert.equal(tokenStorage.getAccessToken(), null);
+  assert.equal(local.getItem("user"), null);
+
+  let updatedEvents = 0;
+  const origDispatch = globalThis.window.dispatchEvent;
+  const origEvent = globalThis.Event;
+  globalThis.Event = class FakeEvent {
+    constructor(type) {
+      this.type = type;
+    }
+  };
+  globalThis.window.dispatchEvent = (ev) => {
+    if (ev?.type === "user-updated") updatedEvents += 1;
+  };
+
+  try {
+    globalThis.fetch = async () =>
+      Response.json({
+        success: true,
+        data: { id: "u2", role: "company", email: "c@b.test", accessToken: "acc-2", refreshToken: "ref-2" },
+      });
+    const res = await authService.login("c@b.test", "secret", "company");
+    assert.equal(res.data.role, "company");
+    assert.equal(tokenStorage.getAccessToken(), "acc-2");
+    assert.equal(updatedEvents, 1);
+  } finally {
+    globalThis.window.dispatchEvent = origDispatch;
+    globalThis.Event = origEvent;
+    tokenStorage.clearTokens();
+    local.removeItem("user");
+  }
+});

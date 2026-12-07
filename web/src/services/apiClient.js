@@ -94,6 +94,9 @@ function storeUserProfile(data) {
   delete safeProfile.refreshToken;
   delete safeProfile.token;
   localStorage.setItem("user", JSON.stringify(safeProfile));
+  if (typeof window.dispatchEvent === "function" && typeof Event === "function") {
+    window.dispatchEvent(new Event("user-updated"));
+  }
 }
 
 async function refreshTokensDirectly() {
@@ -364,13 +367,16 @@ export async function apiFetchWithFallback(
 export const authService = {
   login: async (email, password, role) => {
     const res = await apiRequest("/auth/login", "POST", { email, password, role });
-    if (res?.data) {
-      tokenStorage.setTokens({
-        accessToken: res.data.accessToken || res.data.token,
-        refreshToken: res.data.refreshToken,
-      });
-      storeUserProfile(res.data);
+    const payload = res?.data;
+    const accessToken = payload?.accessToken || payload?.token;
+    if (!accessToken) {
+      throw new Error(res?.message || "Authentication response did not include an access token.");
     }
+    tokenStorage.setTokens({
+      accessToken,
+      refreshToken: payload.refreshToken,
+    });
+    storeUserProfile(payload);
     return res;
   },
 
