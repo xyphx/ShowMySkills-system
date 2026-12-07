@@ -209,7 +209,7 @@ app.use((err, req, res, next) => {
   let message = err.message || 'Internal Server Error';
   if (isTechnicalDbError) {
     message = 'Database service is temporarily unavailable. Please try again in a moment.';
-  } else if (statusCode >= 500) {
+  } else if (statusCode >= 500 && !err.exposeMessage) {
     message = 'An unexpected internal server error occurred.';
   }
 

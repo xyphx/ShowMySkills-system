@@ -414,15 +414,11 @@ export const userService = {
       };
     }
 
-    const user = await User.create(userPayload);
-
     if (!isEmailPreVerified) {
-      try {
-        await emailService.sendVerificationOtp(normalizedEmail, otp);
-      } catch (e) {
-        console.warn('Email dispatch failed, continuing:', e.message);
-      }
+      await emailService.sendVerificationOtp(normalizedEmail, otp);
     }
+
+    const user = await User.create(userPayload);
 
     const userResponse = user.toObject();
     delete userResponse.password;
@@ -493,6 +489,8 @@ export const userService = {
     const otpHash = hashOtp(plainOtp);
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
+    await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
+
     await OtpVerification.findOneAndUpdate(
       { target: normalizedEmail, type: 'signup_email' },
       {
@@ -508,12 +506,6 @@ export const userService = {
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
-
-    try {
-      await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
-    } catch (e) {
-      console.warn('[UserService] Email dispatch failed, continuing:', e.message);
-    }
 
     return {
       success: true,
@@ -640,15 +632,11 @@ export const userService = {
     }
 
     const otp = generateOtp();
+    await emailService.sendVerificationOtp(normalizedEmail, otp);
+
     user.passwordResetOtp = otp;
     user.passwordResetOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
-
-    try {
-      await emailService.sendVerificationOtp(normalizedEmail, otp);
-    } catch (e) {
-      console.warn('Password reset email dispatch warning:', e.message);
-    }
 
     return { success: true, message: 'Password recovery OTP sent to your email.' };
   },

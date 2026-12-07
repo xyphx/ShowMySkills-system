@@ -79,6 +79,9 @@ export const adminApplicationService = {
     const otpHash = hashOtp(plainOtp);
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
+    // Send email before persisting cooldown state so failed deliveries can be retried
+    await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
+
     await OtpVerification.findOneAndUpdate(
       { target: normalizedEmail, type: 'applicant_email' },
       {
@@ -94,9 +97,6 @@ export const adminApplicationService = {
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
-
-    // Send email (plain OTP is never logged or returned)
-    await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
 
     return {
       success: true,
@@ -241,6 +241,13 @@ export const adminApplicationService = {
     const otpHash = hashOtp(plainOtp);
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
+    // Send to fixed official email address (destination never client-controlled)
+    await emailService.sendOfficialAdminOtp(
+      officialEmail,
+      plainOtp,
+      normalizedEmail
+    );
+
     await OtpVerification.findOneAndUpdate(
       { target: officialTargetKey, type: 'official_email' },
       {
@@ -254,13 +261,6 @@ export const adminApplicationService = {
         used: false,
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-
-    // Send to fixed official email address (destination never client-controlled)
-    await emailService.sendOfficialAdminOtp(
-      officialEmail,
-      plainOtp,
-      normalizedEmail
     );
 
     return {
