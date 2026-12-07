@@ -15,6 +15,17 @@ import { submissionRateLimiter } from '../middleware/security.js';
 
 const router = Router();
 
+const requireRoles = (...allowedRoles) => (req, res, next) => {
+  const role = String(req.user?.role || '').trim().toLowerCase();
+  if (!role || !allowedRoles.includes(role)) {
+    return res.status(403).json({
+      success: false,
+      message: `Forbidden: This upload action is restricted to ${allowedRoles.join(' or ')} accounts.`,
+    });
+  }
+  return next();
+};
+
 router.use(authMiddleware);
 router.use(submissionRateLimiter);
 
@@ -117,8 +128,13 @@ const handleResumeUploadMiddleware = (req, res, next) => {
  *       404:
  *         description: No resume found to delete
  */
-router.post('/resume', handleResumeUploadMiddleware, uploadController.handleResumeUpload);
-router.delete('/resume', uploadController.handleDeleteResume);
+router.post(
+  '/resume',
+  requireRoles('student', 'admin'),
+  handleResumeUploadMiddleware,
+  uploadController.handleResumeUpload
+);
+router.delete('/resume', requireRoles('student', 'admin'), uploadController.handleDeleteResume);
 
 /**
  * @openapi
@@ -187,8 +203,13 @@ router.post('/certificate', handleSingleUpload(uploadCertificate), uploadControl
  *       404:
  *         description: No company logo found to delete
  */
-router.post('/logo', handleSingleUpload(uploadCompanyLogo), uploadController.handleLogoUpload);
-router.delete('/logo', uploadController.handleDeleteLogo);
+router.post(
+  '/logo',
+  requireRoles('company', 'admin'),
+  handleSingleUpload(uploadCompanyLogo),
+  uploadController.handleLogoUpload
+);
+router.delete('/logo', requireRoles('company', 'admin'), uploadController.handleDeleteLogo);
 
 /**
  * @openapi
@@ -230,10 +251,15 @@ router.delete('/logo', uploadController.handleDeleteLogo);
  */
 router.post(
   '/company-background',
+  requireRoles('company', 'admin'),
   handleSingleUpload(uploadCompanyBackground),
   uploadController.handleCompanyBackgroundUpload
 );
-router.delete('/company-background', uploadController.handleDeleteCompanyBackground);
+router.delete(
+  '/company-background',
+  requireRoles('company', 'admin'),
+  uploadController.handleDeleteCompanyBackground
+);
 
 /**
  * @openapi
@@ -277,10 +303,15 @@ router.post('/attachment', handleSingleUpload(uploadChatAttachment), uploadContr
  */
 router.post(
   '/internship-poster',
+  requireRoles('company', 'admin'),
   handleSingleUpload(uploadInternshipPoster),
   uploadController.handleInternshipPosterUpload
 );
-router.delete('/internship-poster/:internshipId', uploadController.handleDeleteInternshipPoster);
+router.delete(
+  '/internship-poster/:internshipId',
+  requireRoles('company', 'admin'),
+  uploadController.handleDeleteInternshipPoster
+);
 
 /**
  * @openapi

@@ -122,6 +122,7 @@ export default function CompanyInternshipsPage() {
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
     applicationQuestions: [],
     saving: false,
@@ -151,6 +152,7 @@ export default function CompanyInternshipsPage() {
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
     applicationQuestions: [],
     saving: false,
@@ -381,6 +383,7 @@ export default function CompanyInternshipsPage() {
       stipendMax: internship.stipendMax != null && internship.stipendMax > 0 ? String(internship.stipendMax) : "",
       description: internship.description || "",
       posterImage: internship.posterImage || "",
+      posterImageFileId: internship.posterImageFileId || "",
       posterUploading: false,
       applicationQuestions: cloneQuestionsForEditor(internship.applicationQuestions || []),
       saving: false,
@@ -504,6 +507,7 @@ export default function CompanyInternshipsPage() {
       payPeriod: formState.compensationType === "paid" ? (formState.payPeriod || "monthly") : null,
       stipendMode: formState.stipendMode,
       posterImage: formState.posterImage || "",
+      posterImageFileId: formState.posterImage ? formState.posterImageFileId || "" : "",
       applicationQuestions: sanitizeQuestionsForSave(formState.applicationQuestions || []),
     };
 
@@ -562,7 +566,7 @@ export default function CompanyInternshipsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(file.type)) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       alert("Invalid format. Please upload JPEG, PNG, or WebP.");
       return;
     }
@@ -581,10 +585,12 @@ export default function CompanyInternshipsPage() {
     try {
       const res = await uploadService.uploadInternshipPoster(file);
       const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || res?.fileId || "";
       if (url) {
         setModalState((prev) => ({
           ...prev,
           posterImage: url,
+          posterImageFileId: fileId,
           posterUploading: false,
         }));
       } else {
@@ -677,6 +683,7 @@ export default function CompanyInternshipsPage() {
         stipendMax: "",
         description: "",
         posterImage: "",
+        posterImageFileId: "",
         posterUploading: false,
         applicationQuestions: [],
         saving: false,
@@ -714,6 +721,7 @@ export default function CompanyInternshipsPage() {
       stipendMax: "",
       description: "",
       posterImage: "",
+      posterImageFileId: "",
       posterUploading: false,
       applicationQuestions: cloneQuestionsForEditor(companyDefaultQuestions),
       saving: false,
@@ -1797,7 +1805,7 @@ export default function CompanyInternshipsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        setEditModal((prev) => ({ ...prev, posterImage: "" }))
+                        setEditModal((prev) => ({ ...prev, posterImage: "", posterImageFileId: "" }))
                       }
                       className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-900 text-white text-xs cursor-pointer"
                       title="Remove Poster"
@@ -2390,7 +2398,7 @@ export default function CompanyInternshipsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        setCreateModal((prev) => ({ ...prev, posterImage: "" }))
+                        setCreateModal((prev) => ({ ...prev, posterImage: "", posterImageFileId: "" }))
                       }
                       className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-900 text-white text-xs cursor-pointer"
                       title="Remove Poster"

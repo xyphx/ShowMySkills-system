@@ -128,7 +128,8 @@ export class StorageService {
   }
 
   isConfigured() {
-    return Boolean(this.baseUrl && this.productId && this.productKey && this.productSecret);
+    const resolvedBaseUrl = (this._baseUrl ?? process.env.STORAGE_BASE_URL ?? '').trim();
+    return Boolean(resolvedBaseUrl && this.productId && this.productKey && this.productSecret);
   }
 
   getHeaders() {

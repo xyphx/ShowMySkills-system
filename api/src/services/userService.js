@@ -10,6 +10,7 @@ import {
   validateRoleSettingsPayload,
   sanitizeUserForClient,
 } from '../utils/roleSettingsPolicy.js';
+import { storageService } from './storageService.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -718,7 +719,6 @@ export const userService = {
       'phone',
       'dob',
       'profileIcon',
-      'profileIconFileId',
       'college',
       'course',
       'branch',
@@ -732,7 +732,6 @@ export const userService = {
       'resumeUrl',
       'resumeFileId',
       'collegeIdDocument',
-      'collegeIdDocumentFileId',
       'portfolioUrl',
       'githubUrl',
       'linkedinUrl',
@@ -741,9 +740,17 @@ export const userService = {
     ];
 
     const updateData = {};
+    const fileIdsToDelete = new Set();
     for (const key of directFields) {
       if (data[key] !== undefined) {
         updateData[key] = typeof data[key] === 'string' && key === 'name' ? data[key].trim() : data[key];
+      }
+    }
+
+    if (data.profileIcon === '' || data.profileIcon === null) {
+      updateData.profileIconFileId = null;
+      if (existingUser?.profileIconFileId) {
+        fileIdsToDelete.add(existingUser.profileIconFileId);
       }
     }
 
@@ -772,15 +779,27 @@ export const userService = {
     if (data.logo !== undefined) {
       updateData['companyProfile.logo'] = data.logo;
       updateData.profileIcon = data.logo;
-      if (data.logo === '') {
-        updateData['companyProfile.logoFileId'] = '';
-        updateData.profileIconFileId = '';
+      if (data.logo === '' || data.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
       }
     } else if (data.companyProfile?.logo !== undefined) {
       updateData.profileIcon = data.companyProfile.logo;
-      if (data.companyProfile.logo === '') {
-        updateData['companyProfile.logoFileId'] = '';
-        updateData.profileIconFileId = '';
+      if (data.companyProfile.logo === '' || data.companyProfile.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
       }
     }
 
@@ -791,11 +810,20 @@ export const userService = {
 
     if (data.backgroundImage !== undefined) {
       updateData['companyProfile.backgroundImage'] = data.backgroundImage;
-      if (data.backgroundImage === '') {
-        updateData['companyProfile.backgroundImageFileId'] = '';
+      if (data.backgroundImage === '' || data.backgroundImage === null) {
+        updateData['companyProfile.backgroundImageFileId'] = null;
+        if (existingUser?.companyProfile?.backgroundImageFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+        }
       }
-    } else if (data.companyProfile?.backgroundImage === '') {
-      updateData['companyProfile.backgroundImageFileId'] = '';
+    } else if (
+      data.companyProfile?.backgroundImage === '' ||
+      data.companyProfile?.backgroundImage === null
+    ) {
+      updateData['companyProfile.backgroundImageFileId'] = null;
+      if (existingUser?.companyProfile?.backgroundImageFileId) {
+        fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+      }
     }
 
     if (data.backgroundImageFileId !== undefined) {
@@ -874,6 +902,17 @@ export const userService = {
             SAFE_USER_SELECT
           )
         : await User.findById(userId).select(SAFE_USER_SELECT);
+
+    if (fileIdsToDelete.size > 0 && storageService.isConfigured()) {
+      for (const fileId of fileIdsToDelete) {
+        if (!fileId || typeof fileId !== 'string' || !fileId.trim()) continue;
+        await storageService.deleteSupersededFile({
+          fileId: fileId.trim(),
+          userId: String(userId),
+          context: 'user_profile_media_clear',
+        });
+      }
+    }
 
     return updatedUser;
   },

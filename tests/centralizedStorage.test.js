@@ -4,6 +4,7 @@ import multer from 'multer';
 
 import User from '../api/src/models/User.js';
 import Internship from '../api/src/models/Internship.js';
+import Application from '../api/src/models/Application.js';
 import VerificationRequest from '../api/src/models/VerificationRequest.js';
 import { AdminApplication } from '../api/src/models/AdminApplication.js';
 import { storageService } from '../api/src/services/storageService.js';
@@ -15,11 +16,17 @@ import {
   uploadCompanyBackground,
   uploadChatAttachment,
   uploadInternshipPoster,
+  uploadMemory,
   handleSingleUpload,
   validateUploadedFile,
   UPLOAD_RULES,
 } from '../api/src/services/uploadService.js';
 import { uploadController } from '../api/src/controllers/uploadController.js';
+import { mediaController } from '../api/src/controllers/mediaController.js';
+import { adminController } from '../api/src/controllers/adminController.js';
+import uploadRoutes from '../api/src/routes/uploadRoutes.js';
+import mediaRoutes from '../api/src/routes/mediaRoutes.js';
+import { validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
 import {
   updateExistingInternship,
   removeInternship,
@@ -819,6 +826,702 @@ test('Internship Poster: Upload with internshipId, replacement, and deletion enf
     Internship.findByIdAndDelete = origFindByIdAndDelete;
     storageService.uploadFile = origUploadFile;
     storageService.deleteFile = origDeleteFile;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+  }
+});
+
+test('PR #89 safety: profile resume replacement/deletion preserves storage file referenced by Application', async () => {
+  const origUserFindById = User.findById;
+  const origUserFindByIdAndUpdate = User.findByIdAndUpdate;
+  const origAppExists = Application.exists;
+  const origUploadFile = storageService.uploadFile;
+  const origDeleteFile = storageService.deleteFile;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+
+  const supersededCalls = [];
+  const deleteCalls = [];
+
+  User.findById = () => ({
+    select: () => ({
+      lean: async () => ({
+        _id: 'stu_app_ref_1',
+        resumeUrl: 'https://storage.xyphx.test/files/res_submitted',
+        resumeFileId: 'res_submitted',
+      }),
+    }),
+  });
+  User.findByIdAndUpdate = () => ({
+    select: async () => ({}),
+  });
+  Application.exists = async () => ({ _id: 'app_snap_1' });
+  storageService.uploadFile = async () => ({
+    fileId: 'res_new_2',
+    url: 'https://storage.xyphx.test/files/res_new_2',
+    originalName: 'cv2.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 256,
+  });
+  storageService.deleteFile = async (args) => {
+    deleteCalls.push(args);
+    return { success: true };
+  };
+  storageService.deleteSupersededFile = async (args) => {
+    supersededCalls.push(args);
+    return { deleted: true };
+  };
+
+  try {
+    const { res: resReplace, state: stateReplace } = createMockRes();
+    await uploadController.handleResumeUpload(
+      {
+        user: { id: 'stu_app_ref_1', role: 'student' },
+        body: {},
+        file: {
+          originalname: 'cv2.pdf',
+          mimetype: 'application/pdf',
+          size: 256,
+          buffer: Buffer.from('%PDF-1.4'),
+        },
+      },
+      resReplace,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateReplace.statusCode, 201);
+    assert.strictEqual(supersededCalls.length, 0);
+
+    User.findById = async () => ({
+      _id: 'stu_app_ref_1',
+      resumeUrl: 'https://storage.xyphx.test/files/res_submitted',
+      resumeFileId: 'res_submitted',
+    });
+    User.findByIdAndUpdate = async () => ({});
+
+    const { res: resDel, state: stateDel } = createMockRes();
+    await uploadController.handleDeleteResume(
+      { user: { id: 'stu_app_ref_1', role: 'student' } },
+      resDel,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateDel.statusCode, 200);
+    assert.strictEqual(deleteCalls.length, 0);
+  } finally {
+    User.findById = origUserFindById;
+    User.findByIdAndUpdate = origUserFindByIdAndUpdate;
+    Application.exists = origAppExists;
+    storageService.uploadFile = origUploadFile;
+    storageService.deleteFile = origDeleteFile;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+  }
+});
+
+test('PR #89 safety: uploadRoutes enforce role guards on company and student media endpoints', async () => {
+  const getRouteGuard = (routePath, method) => {
+    const layer = uploadRoutes.stack.find(
+      (entry) => entry.route && entry.route.path === routePath && entry.route.methods[method]
+    );
+    assert.ok(layer, `Expected route ${method.toUpperCase()} ${routePath} to exist`);
+    return layer.route.stack[0].handle;
+  };
+
+  const runGuard = async (guard, role) => {
+    let nextCalled = false;
+    const { res, state } = createMockRes();
+    await guard({ user: { id: 'u_role_test', role } }, res, () => {
+      nextCalled = true;
+    });
+    return { nextCalled, state };
+  };
+
+  for (const [routePath, method] of [
+    ['/logo', 'post'],
+    ['/logo', 'delete'],
+    ['/company-background', 'post'],
+    ['/company-background', 'delete'],
+    ['/internship-poster', 'post'],
+    ['/internship-poster/:internshipId', 'delete'],
+  ]) {
+    const guard = getRouteGuard(routePath, method);
+    const denied = await runGuard(guard, 'student');
+    assert.strictEqual(denied.nextCalled, false, `student should be blocked from ${method} ${routePath}`);
+    assert.strictEqual(denied.state.statusCode, 403);
+
+    const allowed = await runGuard(guard, 'company');
+    assert.strictEqual(allowed.nextCalled, true, `company should be allowed on ${method} ${routePath}`);
+  }
+
+  for (const method of ['post', 'delete']) {
+    const guard = getRouteGuard('/resume', method);
+    const denied = await runGuard(guard, 'company');
+    assert.strictEqual(denied.nextCalled, false, `company should be blocked from ${method} /resume`);
+    assert.strictEqual(denied.state.statusCode, 403);
+
+    const allowed = await runGuard(guard, 'student');
+    assert.strictEqual(allowed.nextCalled, true, `student should be allowed on ${method} /resume`);
+  }
+});
+
+test('PR #89 safety: deleteUserMedia clears DB on storage 404 but preserves DB on storage 503', async () => {
+  const origFindById = User.findById;
+  const origFindByIdAndUpdate = User.findByIdAndUpdate;
+  const origDeleteFile = storageService.deleteFile;
+
+  let dbClearedCount = 0;
+  User.findById = async () => ({
+    _id: 'stu_del_404',
+    profileIcon: 'https://storage.xyphx.test/files/av_old',
+    profileIconFileId: 'av_old',
+  });
+  User.findByIdAndUpdate = async () => {
+    dbClearedCount += 1;
+    return {};
+  };
+
+  try {
+    // 1. Storage 503 should propagate error without clearing DB
+    storageService.deleteFile = async () => {
+      const err = new Error('Storage temporarily unavailable');
+      err.statusCode = 503;
+      throw err;
+    };
+    let nextErr503 = null;
+    const { res: res503 } = createMockRes();
+    await uploadController.handleDeleteAvatar(
+      { user: { id: 'stu_del_404', role: 'student' } },
+      res503,
+      (err) => {
+        nextErr503 = err;
+      }
+    );
+    assert.strictEqual(nextErr503?.statusCode, 503);
+    assert.strictEqual(dbClearedCount, 0);
+
+    // 2. Storage 404 is treated as idempotent and clears stale DB reference
+    storageService.deleteFile = async () => {
+      const err = new Error('Not Found');
+      err.statusCode = 404;
+      throw err;
+    };
+    const { res: res404, state: state404 } = createMockRes();
+    await uploadController.handleDeleteAvatar(
+      { user: { id: 'stu_del_404', role: 'student' } },
+      res404,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(state404.statusCode, 200);
+    assert.strictEqual(dbClearedCount, 1);
+  } finally {
+    User.findById = origFindById;
+    User.findByIdAndUpdate = origFindByIdAndUpdate;
+    storageService.deleteFile = origDeleteFile;
+  }
+});
+
+test('PR #89 safety: adminController.deleteInternship cleans up posterImageFileId', async () => {
+  const origFindByIdAndDelete = Internship.findByIdAndDelete;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+
+  const cleanupCalls = [];
+  Internship.findByIdAndDelete = async () => ({
+    _id: 'int_admin_del_1',
+    postedBy: 'company_owner_admin_del',
+    posterImageFileId: 'poster_admin_del_1',
+  });
+  storageService.deleteSupersededFile = async (args) => {
+    cleanupCalls.push(args);
+    return { deleted: true };
+  };
+
+  try {
+    const { res, state } = createMockRes();
+    await adminController.deleteInternship(
+      { params: { id: 'int_admin_del_1' }, user: { id: 'admin_1', role: 'admin' } },
+      res,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(state.statusCode, 200);
+    assert.strictEqual(cleanupCalls.length, 1);
+    assert.strictEqual(cleanupCalls[0].fileId, 'poster_admin_del_1');
+    assert.strictEqual(cleanupCalls[0].userId, 'company_owner_admin_del');
+  } finally {
+    Internship.findByIdAndDelete = origFindByIdAndDelete;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+  }
+});
+
+test('PR #89 safety: mediaController validates avatar/resume uploads and blocks cross-user delete with 403', async () => {
+  const origUserFindOne = User.findOne;
+  const origUserFindById = User.findById;
+  const origInternshipFindOne = Internship.findOne;
+  const origUploadFile = storageService.uploadFile;
+  const origDeleteFile = storageService.deleteFile;
+
+  let uploadCalled = false;
+  let deleteCalled = false;
+  storageService.uploadFile = async () => {
+    uploadCalled = true;
+    return { fileId: 'f_bad', url: 'https://storage.xyphx.test/files/f_bad' };
+  };
+  storageService.deleteFile = async () => {
+    deleteCalled = true;
+    return { success: true };
+  };
+  User.findOne = () => ({
+    select: () => ({
+      lean: async () => ({ _id: 'other_user_owner' }),
+    }),
+  });
+  Internship.findOne = () => ({
+    select: () => ({
+      lean: async () => null,
+    }),
+  });
+  User.findById = () => ({
+    select: () => ({
+      lean: async () => null,
+    }),
+  });
+
+  try {
+    // 1. Invalid MIME for avatar on /api/media/upload rejected before hitting storage
+    const { res: resInvalid, state: stateInvalid } = createMockRes();
+    await mediaController.handleMediaUpload(
+      {
+        user: { id: 'stu_media_1', role: 'student' },
+        body: { type: 'avatar' },
+        file: {
+          originalname: 'script.sh',
+          mimetype: 'application/x-sh',
+          size: 12,
+          buffer: Buffer.from('#!/bin/sh'),
+        },
+      },
+      resInvalid,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateInvalid.statusCode, 400);
+    assert.strictEqual(uploadCalled, false);
+
+    // 2. Deleting another user's fileId returns 403
+    const { res: resForbidden, state: stateForbidden } = createMockRes();
+    await mediaController.handleMediaDelete(
+      {
+        params: { fileId: 'other_users_file_id' },
+        user: { id: 'attacker_1', role: 'student' },
+        body: {},
+      },
+      resForbidden,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateForbidden.statusCode, 403);
+    assert.strictEqual(deleteCalled, false);
+  } finally {
+    User.findOne = origUserFindOne;
+    User.findById = origUserFindById;
+    Internship.findOne = origInternshipFindOne;
+    storageService.uploadFile = origUploadFile;
+    storageService.deleteFile = origDeleteFile;
+  }
+});
+
+test('PR #89 safety: roleSettingsPolicy allows companyProfile.backgroundImage updates for company accounts', () => {
+  assert.doesNotThrow(() => {
+    validateRoleSettingsPayload('company', {
+      companyProfile: { backgroundImage: 'https://storage.xyphx.test/files/bg_1' },
+    });
+  });
+  assert.doesNotThrow(() => {
+    validateRoleSettingsPayload('company', {
+      backgroundImage: '',
+    });
+  });
+});
+
+test('PR #89 blocking security fix (C1): updateExistingInternship & removeInternship block unauthenticated, student, and college callers while preserving company owner and admin', async () => {
+  const origFindById = Internship.findById;
+  const origFindByIdAndUpdate = Internship.findByIdAndUpdate;
+  const origFindByIdAndDelete = Internship.findByIdAndDelete;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+
+  const validIntId = '64f1a2b3c4d5e6f7a8b9c333';
+  const companyOwnerId = '64f1a2b3c4d5e6f7a8b9c444';
+
+  let dbUpdateCalls = 0;
+  let dbDeleteCalls = 0;
+  const storageDeleteCalls = [];
+
+  Internship.findById = () => ({
+    lean: async () => ({
+      _id: validIntId,
+      postedBy: companyOwnerId,
+      status: 'closed',
+      posterImage: 'https://storage.xyphx.test/files/poster_c1',
+      posterImageFileId: 'poster_c1',
+    }),
+  });
+  Internship.findByIdAndUpdate = async (id, update) => {
+    dbUpdateCalls += 1;
+    return { _id: id, ...update.$set, postedBy: companyOwnerId };
+  };
+  Internship.findByIdAndDelete = async (id) => {
+    dbDeleteCalls += 1;
+    return { _id: id, postedBy: companyOwnerId };
+  };
+  storageService.deleteSupersededFile = async (args) => {
+    storageDeleteCalls.push(args);
+    return { deleted: true };
+  };
+
+  try {
+    // 1. Unauthenticated caller gets 401
+    for (const [label, fn] of [
+      ['updateExistingInternship', updateExistingInternship],
+      ['removeInternship', removeInternship],
+    ]) {
+      const { res, state } = createMockRes();
+      await fn(
+        { params: { id: validIntId }, body: { posterImage: '' }, user: null },
+        res,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(state.statusCode, 401, `${label} should return 401 when unauthenticated`);
+    }
+
+    // 2. Student and college callers get 403 and NEVER mutate DB or call storage deletion
+    for (const role of ['student', 'college']) {
+      const { res: resUpd, state: stateUpd } = createMockRes();
+      await updateExistingInternship(
+        {
+          params: { id: validIntId },
+          body: { posterImage: '' },
+          user: { id: `other_${role}_1`, role },
+        },
+        resUpd,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(stateUpd.statusCode, 403, `${role} must receive 403 on updateExistingInternship`);
+
+      const { res: resDel, state: stateDel } = createMockRes();
+      await removeInternship(
+        {
+          params: { id: validIntId },
+          user: { id: `other_${role}_1`, role },
+        },
+        resDel,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(stateDel.statusCode, 403, `${role} must receive 403 on removeInternship`);
+    }
+
+    assert.strictEqual(dbUpdateCalls, 0);
+    assert.strictEqual(dbDeleteCalls, 0);
+    assert.strictEqual(storageDeleteCalls.length, 0);
+
+    // 3. Legitimate company owner can update and delete
+    const { res: resOwnerUpd, state: stateOwnerUpd } = createMockRes();
+    await updateExistingInternship(
+      {
+        params: { id: validIntId },
+        body: { posterImage: '' },
+        user: { id: companyOwnerId, role: 'company' },
+      },
+      resOwnerUpd,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateOwnerUpd.statusCode, 200);
+    assert.strictEqual(dbUpdateCalls, 1);
+    assert.strictEqual(storageDeleteCalls.length, 1);
+    assert.strictEqual(storageDeleteCalls[0].userId, companyOwnerId);
+
+    const { res: resOwnerDel, state: stateOwnerDel } = createMockRes();
+    await removeInternship(
+      {
+        params: { id: validIntId },
+        user: { id: companyOwnerId, role: 'company' },
+      },
+      resOwnerDel,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateOwnerDel.statusCode, 200);
+    assert.strictEqual(dbDeleteCalls, 1);
+    assert.strictEqual(storageDeleteCalls.length, 2);
+
+    // 4. Admin retains cross-posting management and deletion capability
+    const { res: resAdminUpd, state: stateAdminUpd } = createMockRes();
+    await updateExistingInternship(
+      {
+        params: { id: validIntId },
+        body: { status: 'closed' },
+        user: { id: 'admin_mod_1', role: 'admin' },
+      },
+      resAdminUpd,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateAdminUpd.statusCode, 200);
+
+    const { res: resAdminDel, state: stateAdminDel } = createMockRes();
+    await removeInternship(
+      {
+        params: { id: validIntId },
+        user: { id: 'admin_mod_1', role: 'admin' },
+      },
+      resAdminDel,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateAdminDel.statusCode, 200);
+    assert.strictEqual(storageDeleteCalls[2].userId, companyOwnerId);
+  } finally {
+    Internship.findById = origFindById;
+    Internship.findByIdAndUpdate = origFindByIdAndUpdate;
+    Internship.findByIdAndDelete = origFindByIdAndDelete;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+  }
+});
+
+test('PR #89 blocking security fix (H1): /api/media/upload enforces allowlisted types, MIME/ext/size validation, Multer 400 mapping, and resume role guard', async () => {
+  const origUserFindById = User.findById;
+  const origUserFindByIdAndUpdate = User.findByIdAndUpdate;
+  const origUploadFile = storageService.uploadFile;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+
+  let uploadCount = 0;
+  let updatedFields = null;
+  storageService.uploadFile = async ({ fileName, mimeType, buffer }) => {
+    uploadCount += 1;
+    return {
+      fileId: `media_${uploadCount}`,
+      url: `https://storage.xyphx.test/files/${fileName}`,
+      originalName: fileName,
+      mimeType,
+      sizeBytes: buffer.length,
+    };
+  };
+  storageService.deleteSupersededFile = async () => ({ deleted: true });
+  User.findById = () => ({
+    select: () => ({
+      lean: async () => ({
+        _id: 'stu_media_ok',
+        profileIconFileId: null,
+        resumeFileId: null,
+        resumeUrl: '',
+      }),
+    }),
+  });
+  User.findByIdAndUpdate = async (_id, update) => {
+    updatedFields = update;
+    return {};
+  };
+
+  try {
+    // 1. uploadMemory & mediaRoutes enforce 10MB limit, fileFilter, and MulterError -> 400 middleware
+    assert.strictEqual(uploadMemory.limits.fileSize, UPLOAD_RULES.projectMedia.maxSizeBytes);
+    assert.strictEqual(uploadMemory.limits.files, 1);
+
+    const uploadRouteLayer = mediaRoutes.stack.find(
+      (entry) => entry.route && entry.route.path === '/upload' && entry.route.methods.post
+    );
+    assert.ok(uploadRouteLayer, 'Expected POST /api/media/upload route');
+    assert.strictEqual(uploadRouteLayer.route.stack.length, 2);
+
+    // Ensure uploadMemory fileFilter rejects HTML/SVG/JS before controller
+    for (const dangerous of [
+      { mimetype: 'text/html', originalname: 'xss.html' },
+      { mimetype: 'image/svg+xml', originalname: 'xss.svg' },
+      { mimetype: 'application/javascript', originalname: 'evil.js' },
+      { mimetype: 'application/x-msdownload', originalname: 'evil.exe' },
+    ]) {
+      let filterErr = null;
+      uploadMemory.fileFilter({}, dangerous, (err) => {
+        filterErr = err;
+      });
+      assert.strictEqual(filterErr?.statusCode, 400);
+    }
+
+    // 2. Unauthenticated caller gets 401
+    const { res: resUnauth, state: stateUnauth } = createMockRes();
+    await mediaController.handleMediaUpload(
+      {
+        user: null,
+        body: { type: 'avatar' },
+        file: {
+          originalname: 'pic.png',
+          mimetype: 'image/png',
+          size: 3,
+          buffer: Buffer.from('png'),
+        },
+      },
+      resUnauth,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateUnauth.statusCode, 401);
+
+    // 3. Missing or unsupported upload types rejected with 400
+    for (const badType of [undefined, '', 'arbitrary', 'script', 'company-logo']) {
+      const { res, state } = createMockRes();
+      await mediaController.handleMediaUpload(
+        {
+          user: { id: 'stu_media_ok', role: 'student' },
+          body: badType === undefined ? {} : { type: badType },
+          file: {
+            originalname: 'pic.png',
+            mimetype: 'image/png',
+            size: 3,
+            buffer: Buffer.from('png'),
+          },
+        },
+        res,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(state.statusCode, 400);
+    }
+
+    // 4. Dangerous MIME/extension payloads & missing extension rejected on project-media
+    for (const badFile of [
+      { originalname: 'phish.html', mimetype: 'text/html', size: 10, buffer: Buffer.from('<html/>') },
+      { originalname: 'xss.svg', mimetype: 'image/svg+xml', size: 10, buffer: Buffer.from('<svg/>') },
+      { originalname: 'bad.js', mimetype: 'application/javascript', size: 10, buffer: Buffer.from('alert(1)') },
+      { originalname: 'bin.exe', mimetype: 'application/x-msdownload', size: 10, buffer: Buffer.from('MZ') },
+      { originalname: '', mimetype: 'image/png', size: 3, buffer: Buffer.from('png') },
+      {
+        originalname: 'huge.pdf',
+        mimetype: 'application/pdf',
+        size: UPLOAD_RULES.projectMedia.maxSizeBytes + 1,
+        buffer: Buffer.from('%PDF'),
+      },
+    ]) {
+      const { res, state } = createMockRes();
+      await mediaController.handleMediaUpload(
+        {
+          user: { id: 'stu_media_ok', role: 'student' },
+          body: { type: 'project-media' },
+          file: badFile,
+        },
+        res,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(state.statusCode, 400);
+    }
+
+    // 5. Non-student/non-admin roles cannot upload type=resume via /api/media/upload
+    for (const forbiddenRole of ['company', 'college']) {
+      const { res, state } = createMockRes();
+      await mediaController.handleMediaUpload(
+        {
+          user: { id: `${forbiddenRole}_1`, role: forbiddenRole },
+          body: { type: 'resume' },
+          file: {
+            originalname: 'cv.pdf',
+            mimetype: 'application/pdf',
+            size: 10,
+            buffer: Buffer.from('%PDF-1.4'),
+          },
+        },
+        res,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(state.statusCode, 403);
+    }
+
+    assert.strictEqual(uploadCount, 0, 'Rejected requests must never hit storageService.uploadFile');
+
+    // 6. Legitimate avatar, resume (student & admin), and project-media uploads succeed
+    const { res: resAvatar, state: stateAvatar } = createMockRes();
+    await mediaController.handleMediaUpload(
+      {
+        user: { id: 'stu_media_ok', role: 'student' },
+        body: { type: 'avatar' },
+        file: {
+          originalname: 'avatar.webp',
+          mimetype: 'image/webp',
+          size: 8,
+          buffer: Buffer.from('RIFFWEBP'),
+        },
+      },
+      resAvatar,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateAvatar.statusCode, 201);
+    assert.strictEqual(updatedFields.$set.profileIconFileId, 'media_1');
+
+    for (const allowedRole of ['student', 'admin']) {
+      const { res: resRes, state: stateRes } = createMockRes();
+      await mediaController.handleMediaUpload(
+        {
+          user: { id: 'stu_media_ok', role: allowedRole },
+          body: { type: 'resume' },
+          file: {
+            originalname: 'resume.pdf',
+            mimetype: 'application/pdf',
+            size: 9,
+            buffer: Buffer.from('%PDF-1.7'),
+          },
+        },
+        resRes,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(stateRes.statusCode, 201);
+    }
+
+    const { res: resProj, state: stateProj } = createMockRes();
+    await mediaController.handleMediaUpload(
+      {
+        user: { id: 'stu_media_ok', role: 'student' },
+        body: { type: 'project-media', projectId: 'proj_1' },
+        file: {
+          originalname: 'demo.png',
+          mimetype: 'image/png',
+          size: 4,
+          buffer: Buffer.from('PNG!'),
+        },
+      },
+      resProj,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.strictEqual(stateProj.statusCode, 201);
+    assert.strictEqual(uploadCount, 4);
+  } finally {
+    User.findById = origUserFindById;
+    User.findByIdAndUpdate = origUserFindByIdAndUpdate;
+    storageService.uploadFile = origUploadFile;
     storageService.deleteSupersededFile = origDeleteSuperseded;
   }
 });
