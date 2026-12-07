@@ -11,7 +11,6 @@ export const metadata = {
   title: "ShowMySkills | Showcase Your Talent & Build Your Portfolio",
   description: "ShowMySkills empowers creators, coders, designers, and doers to showcase their skills, build portfolios, rank among the best, and get noticed by peers and professionals.",
   manifest: "/manifest.json",
-  themeColor: "#4B9C93",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
@@ -24,6 +23,10 @@ export const metadata = {
     ],
     apple: "/logo.png",
   },
+};
+
+export const viewport = {
+  themeColor: "#4B9C93",
 };
 
 import { SidebarProvider } from "@/context/SidebarContext";
