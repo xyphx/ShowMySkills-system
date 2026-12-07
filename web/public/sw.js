@@ -1,4 +1,4 @@
-const CACHE_NAME = "showmyskills-v1";
+const CACHE_NAME = "showmyskills-v2";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
@@ -33,6 +33,17 @@ self.addEventListener("fetch", (event) => {
 
   // Let browser handle chrome extensions or external non-http requests
   if (!event.request.url.startsWith("http")) return;
+
+  const url = new URL(event.request.url);
+  // Never intercept cross-origin API calls, Next.js build/HMR chunks, or HTML navigation routes cache-first
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/_next/") ||
+    url.pathname.startsWith("/api/") ||
+    event.request.mode === "navigate"
+  ) {
+    return;
+  }
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
