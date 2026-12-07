@@ -9,6 +9,8 @@ import {
   buildStudentSignupPayload,
   extractGoogleSignupProfile,
   getEmailVerificationPath,
+  normalizeEmailInput,
+  resolveNameAfterEmailVerification,
 } from "@/features/auth/authFlowUtils.mjs";
 
 const signupRoleConfigs = {
@@ -590,7 +592,7 @@ function SignupFormContent() {
 
   // Student Flow Handlers
   const handleStudentEmailChange = (val) => {
-    setEmail(val);
+    setEmail(normalizeEmailInput(val));
     if (studentEmailVerified || studentOtpSent) {
       setStudentEmailVerified(false);
       setStudentOtpSent(false);
@@ -605,7 +607,7 @@ function SignupFormContent() {
     setStudentOtpError("");
     setStudentOtpMsg("");
 
-    const emailTrimmed = email.trim();
+    const emailTrimmed = normalizeEmailInput(email).trim();
     if (!emailTrimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
       setStudentOtpError("Please enter a valid email address first.");
       return;
@@ -613,7 +615,7 @@ function SignupFormContent() {
 
     setStudentOtpSending(true);
     try {
-      const res = await authService.sendSignupOtp(emailTrimmed.toLowerCase());
+      const res = await authService.sendSignupOtp(emailTrimmed);
       setStudentOtpSent(true);
       setStudentOtpCountdown(60);
       setStudentOtpMsg(res?.message || "Verification code sent to your email.");
@@ -636,14 +638,19 @@ function SignupFormContent() {
       return;
     }
 
+    const normalizedEmail = normalizeEmailInput(email).trim();
     setStudentOtpVerifying(true);
     try {
       const res = await authService.verifySignupOtp(
-        email.trim().toLowerCase(),
+        normalizedEmail,
         cleanOtp
       );
+      setEmail(normalizedEmail);
       setStudentEmailVerified(true);
       setStudentVerificationToken(res.verificationToken || "verified");
+      setFullName((prev) =>
+        resolveNameAfterEmailVerification(prev, normalizedEmail)
+      );
       setStudentOtpMsg("Email verified successfully!");
     } catch (err) {
       setStudentOtpError(
@@ -701,11 +708,12 @@ function SignupFormContent() {
       }
     }
 
+    const normalizedEmail = normalizeEmailInput(email).trim();
     setLoading(true);
     try {
       await authService.register({
         name: fullName,
-        email,
+        email: normalizedEmail,
         phone,
         website,
         ...(isGoogleSignup ? { authProvider: "google" } : { password }),
@@ -713,7 +721,7 @@ function SignupFormContent() {
       });
       setTimeout(() => {
         setLoading(false);
-        router.push(getEmailVerificationPath(email));
+        router.push(getEmailVerificationPath(normalizedEmail));
       }, 400);
     } catch (err) {
       setLoading(false);
@@ -735,7 +743,8 @@ function SignupFormContent() {
     setApplicantOtpError("");
     setApplicantOtpMsg("");
 
-    if (!adminEmail || !adminEmail.includes("@")) {
+    const normalizedAdminEmail = normalizeEmailInput(adminEmail).trim();
+    if (!normalizedAdminEmail || !normalizedAdminEmail.includes("@")) {
       setApplicantOtpError("Please enter a valid email address first.");
       return;
     }
@@ -747,7 +756,7 @@ function SignupFormContent() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: adminEmail }),
+          body: JSON.stringify({ email: normalizedAdminEmail }),
         }
       );
 
@@ -775,6 +784,7 @@ function SignupFormContent() {
       return;
     }
 
+    const normalizedAdminEmail = normalizeEmailInput(adminEmail).trim();
     setVerifyingApplicantOtp(true);
     try {
       const res = await fetch(
@@ -783,7 +793,7 @@ function SignupFormContent() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            email: adminEmail,
+            email: normalizedAdminEmail,
             otp: applicantOtp.trim(),
           }),
         }
@@ -794,8 +804,12 @@ function SignupFormContent() {
         throw new Error(data.message || "Invalid or expired verification code");
       }
 
+      setAdminEmail(normalizedAdminEmail);
       setIsEmailVerified(true);
       setVerificationToken(data.verificationToken || "verified_token");
+      setAdminName((prev) =>
+        resolveNameAfterEmailVerification(prev, normalizedAdminEmail)
+      );
       setApplicantOtpMsg("Email verified successfully! You may now proceed.");
     } catch (err) {
       setApplicantOtpError(err.message || "Failed to verify code");
@@ -1253,7 +1267,7 @@ function SignupFormContent() {
                         disabled={isEmailVerified}
                         value={adminEmail}
                         onChange={(e) => {
-                          setAdminEmail(e.target.value);
+                          setAdminEmail(normalizeEmailInput(e.target.value));
                           setIsEmailVerified(false);
                           setVerificationToken("");
                         }}
@@ -1826,7 +1840,7 @@ function SignupFormContent() {
                         type="email"
                         required
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => setEmail(normalizeEmailInput(e.target.value))}
                         placeholder={config.emailPlaceholder}
                         className="w-full bg-transparent pl-2.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
                       />

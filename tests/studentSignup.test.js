@@ -11,8 +11,11 @@ import { OtpVerification } from '../api/src/models/OtpVerification.js';
 import mongoose from 'mongoose';
 import {
   buildStudentSignupPayload,
+  deriveNameFromEmail,
   extractGoogleSignupProfile,
   formatOptionalStudentPhone,
+  normalizeEmailInput,
+  resolveNameAfterEmailVerification,
 } from '../web/src/features/auth/authFlowUtils.mjs';
 import { signupConfig } from '../web/src/config/signupConfig.js';
 
@@ -510,4 +513,78 @@ test('Client Email Verification Check: Prevents student registration submission 
   assert.strictEqual(canSubmitStudentSignup(isEmailVerified), false);
   assert.strictEqual(canSubmitStudentSignup(true), true);
 });
+
+// ─────────────────────────────────────────────────────────────
+// 7. Email-Derived Name Prefill & Lowercase Email Normalization
+// ─────────────────────────────────────────────────────────────
+
+test('Signup Name Prefill: Derives readable name from email after verification only when Full Name is empty', () => {
+  assert.strictEqual(deriveNameFromEmail('joel.jacob@example.com'), 'Joel Jacob');
+  assert.strictEqual(deriveNameFromEmail('JOEL_JACOB@EXAMPLE.COM'), 'Joel Jacob');
+  assert.strictEqual(deriveNameFromEmail('alex-morgan+dev@university.edu'), 'Alex Morgan');
+  assert.strictEqual(deriveNameFromEmail('arjun.mehta2026@iitd.ac.in'), 'Arjun Mehta');
+  assert.strictEqual(deriveNameFromEmail('123456@college.edu'), '');
+
+  // Prefills when Full Name is empty or whitespace-only
+  assert.strictEqual(
+    resolveNameAfterEmailVerification('', 'joel.jacob@example.com'),
+    'Joel Jacob'
+  );
+  assert.strictEqual(
+    resolveNameAfterEmailVerification('   ', 'joel.jacob@example.com'),
+    'Joel Jacob'
+  );
+
+  // Never replaces a name the user has already entered
+  assert.strictEqual(
+    resolveNameAfterEmailVerification('Tara Joshi', 'joel.jacob@example.com'),
+    'Tara Joshi'
+  );
+  assert.strictEqual(
+    resolveNameAfterEmailVerification('Custom Name', 'alice@example.com'),
+    'Custom Name'
+  );
+});
+
+test('Signup Email Input: Normalizes typed email input to lowercase regardless of Caps Lock', () => {
+  assert.strictEqual(
+    normalizeEmailInput('JOEL.JACOB@EXAMPLE.COM'),
+    'joel.jacob@example.com'
+  );
+  assert.strictEqual(
+    normalizeEmailInput('Tara.Joshi@University.EDU'),
+    'tara.joshi@university.edu'
+  );
+  assert.strictEqual(normalizeEmailInput(''), '');
+});
+
+test('Signup Form & Backend Integrity: Prefills empty Full Name after OTP verification, keeps name editable, normalizes email inputs, and keeps backend validation intact', () => {
+  const signupPagePath = path.resolve(__dirname, '../web/src/app/(auth)/signup/page.jsx');
+  const signupPageContent = fs.readFileSync(signupPagePath, 'utf8');
+  const signupCompPath = path.resolve(__dirname, '../web/src/components/Signup.jsx');
+  const signupCompContent = fs.readFileSync(signupCompPath, 'utf8');
+
+  // Verify student & admin OTP verification hooks call resolveNameAfterEmailVerification
+  assert.ok(signupPageContent.includes('resolveNameAfterEmailVerification'));
+  assert.ok(signupPageContent.includes('normalizeEmailInput'));
+  assert.ok(signupCompContent.includes('normalizeEmailInput'));
+
+  // Verify Full Name input remains editable (not disabled or readOnly)
+  const nameInputMatch = signupPageContent.match(/id="student-name-input"[\s\S]{0,250}/);
+  assert.ok(nameInputMatch, 'Must render student-name-input');
+  assert.strictEqual(nameInputMatch[0].includes('disabled'), false);
+  assert.strictEqual(nameInputMatch[0].includes('readOnly'), false);
+
+  // Verify backend register validation still accepts mixed-case emails (backend normalizes to lowercase)
+  const mixedCaseReq = mockReqRes({
+    name: 'Joel Jacob',
+    email: 'Joel.Jacob@Example.COM',
+    password: 'password123',
+    role: 'student',
+  });
+  validateRegister(mixedCaseReq.req, mixedCaseReq.res, mixedCaseReq.next);
+  assert.strictEqual(mixedCaseReq.getStatus(), 200);
+  assert.strictEqual(mixedCaseReq.wasNextCalled(), true);
+});
+
 

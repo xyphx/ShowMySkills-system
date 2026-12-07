@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Eye, EyeOff } from 'lucide-react';
+import { normalizeEmailInput } from '@/features/auth/authFlowUtils.mjs';
 
 export function Signup({ role, config }) {
   const [formData, setFormData] = useState({});
@@ -15,7 +16,9 @@ export function Signup({ role, config }) {
   };
 
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const { name, type, value } = e.target;
+    const nextValue = type === 'email' || name === 'email' ? normalizeEmailInput(value) : value;
+    setFormData({ ...formData, [name]: nextValue });
   };
 
   const handleSubmit = (e) => {
