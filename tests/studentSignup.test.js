@@ -10,12 +10,11 @@ import { User } from '../api/src/models/User.js';
 import { OtpVerification } from '../api/src/models/OtpVerification.js';
 import mongoose from 'mongoose';
 import {
+  applyTrustedProfileName,
   buildStudentSignupPayload,
-  deriveNameFromEmail,
   extractGoogleSignupProfile,
   formatOptionalStudentPhone,
   normalizeEmailInput,
-  resolveNameAfterEmailVerification,
 } from '../web/src/features/auth/authFlowUtils.mjs';
 import { signupConfig } from '../web/src/config/signupConfig.js';
 
@@ -515,34 +514,35 @@ test('Client Email Verification Check: Prevents student registration submission 
 });
 
 // ─────────────────────────────────────────────────────────────
-// 7. Email-Derived Name Prefill & Lowercase Email Normalization
+// 7. Name Autofill Rules & Lowercase Email Normalization
 // ─────────────────────────────────────────────────────────────
 
-test('Signup Name Prefill: Derives readable name from email after verification only when Full Name is empty', () => {
-  assert.strictEqual(deriveNameFromEmail('joel.jacob@example.com'), 'Joel Jacob');
-  assert.strictEqual(deriveNameFromEmail('JOEL_JACOB@EXAMPLE.COM'), 'Joel Jacob');
-  assert.strictEqual(deriveNameFromEmail('alex-morgan+dev@university.edu'), 'Alex Morgan');
-  assert.strictEqual(deriveNameFromEmail('arjun.mehta2026@iitd.ac.in'), 'Arjun Mehta');
-  assert.strictEqual(deriveNameFromEmail('123456@college.edu'), '');
+test('Signup Name Behavior: Google profile prefill works only with trusted profile name and never overwrites manually entered name', () => {
+  // Trusted Google profile with name prefills an empty name field
+  const googleWithName = extractGoogleSignupProfile(
+    new URLSearchParams('role=student&provider=google&name=Tara+Joshi&email=tara.joshi%40gmail.com')
+  );
+  assert.strictEqual(googleWithName.isGoogleSignup, true);
+  assert.strictEqual(googleWithName.name, 'Tara Joshi');
+  assert.strictEqual(applyTrustedProfileName('', googleWithName.name), 'Tara Joshi');
+  assert.strictEqual(applyTrustedProfileName('   ', googleWithName.name), 'Tara Joshi');
 
-  // Prefills when Full Name is empty or whitespace-only
-  assert.strictEqual(
-    resolveNameAfterEmailVerification('', 'joel.jacob@example.com'),
-    'Joel Jacob'
+  // Trusted Google profile without name leaves name blank (does NOT derive from email)
+  const googleWithoutName = extractGoogleSignupProfile(
+    new URLSearchParams('role=student&provider=google&email=joel.jacob%40gmail.com')
   );
-  assert.strictEqual(
-    resolveNameAfterEmailVerification('   ', 'joel.jacob@example.com'),
-    'Joel Jacob'
-  );
+  assert.strictEqual(googleWithoutName.isGoogleSignup, true);
+  assert.strictEqual(googleWithoutName.name, '');
+  assert.strictEqual(applyTrustedProfileName('', googleWithoutName.name), '');
 
-  // Never replaces a name the user has already entered
+  // Manually entered name is always preserved
   assert.strictEqual(
-    resolveNameAfterEmailVerification('Tara Joshi', 'joel.jacob@example.com'),
-    'Tara Joshi'
+    applyTrustedProfileName('Manual Student Name', googleWithName.name),
+    'Manual Student Name'
   );
   assert.strictEqual(
-    resolveNameAfterEmailVerification('Custom Name', 'alice@example.com'),
-    'Custom Name'
+    applyTrustedProfileName('Manual Student Name', ''),
+    'Manual Student Name'
   );
 });
 
@@ -558,14 +558,45 @@ test('Signup Email Input: Normalizes typed email input to lowercase regardless o
   assert.strictEqual(normalizeEmailInput(''), '');
 });
 
-test('Signup Form & Backend Integrity: Prefills empty Full Name after OTP verification, keeps name editable, normalizes email inputs, and keeps backend validation intact', () => {
+test('Signup Form & OTP Verification: Email verification never derives or populates Full Name, keeps field editable, and preserves email normalization', () => {
+  const authUtilsPath = path.resolve(__dirname, '../web/src/features/auth/authFlowUtils.mjs');
+  const authUtilsContent = fs.readFileSync(authUtilsPath, 'utf8');
   const signupPagePath = path.resolve(__dirname, '../web/src/app/(auth)/signup/page.jsx');
   const signupPageContent = fs.readFileSync(signupPagePath, 'utf8');
   const signupCompPath = path.resolve(__dirname, '../web/src/components/Signup.jsx');
   const signupCompContent = fs.readFileSync(signupCompPath, 'utf8');
 
-  // Verify student & admin OTP verification hooks call resolveNameAfterEmailVerification
-  assert.ok(signupPageContent.includes('resolveNameAfterEmailVerification'));
+  // Ensure email-to-name derivation helpers are completely removed
+  assert.strictEqual(authUtilsContent.includes('deriveNameFromEmail'), false);
+  assert.strictEqual(authUtilsContent.includes('resolveNameAfterEmailVerification'), false);
+  assert.strictEqual(signupPageContent.includes('deriveNameFromEmail'), false);
+  assert.strictEqual(signupPageContent.includes('resolveNameAfterEmailVerification'), false);
+
+  // Verify student & admin OTP verification handlers do not populate fullName / adminName
+  const studentVerifyBlock = signupPageContent.match(
+    /const handleVerifyStudentOtp = async[\s\S]*?\n  \};/
+  );
+  assert.ok(studentVerifyBlock, 'Must find handleVerifyStudentOtp handler');
+  assert.strictEqual(
+    studentVerifyBlock[0].includes('setFullName'),
+    false,
+    'Email OTP verification must not populate student Full Name'
+  );
+
+  const adminVerifyBlock = signupPageContent.match(
+    /const handleVerifyApplicantOtp = async[\s\S]*?\n  \};/
+  );
+  assert.ok(adminVerifyBlock, 'Must find handleVerifyApplicantOtp handler');
+  assert.strictEqual(
+    adminVerifyBlock[0].includes('setAdminName'),
+    false,
+    'Email OTP verification must not populate admin Full Name'
+  );
+
+  // Verify Google signup uses applyTrustedProfileName only when trusted profile name exists
+  assert.ok(signupPageContent.includes('applyTrustedProfileName(prev, googleProfile.name)'));
+
+  // Email lowercase normalization remains wired in both signup page and Signup component
   assert.ok(signupPageContent.includes('normalizeEmailInput'));
   assert.ok(signupCompContent.includes('normalizeEmailInput'));
 

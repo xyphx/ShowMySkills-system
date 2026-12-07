@@ -6,11 +6,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
 import {
+  applyTrustedProfileName,
   buildStudentSignupPayload,
   extractGoogleSignupProfile,
   getEmailVerificationPath,
   normalizeEmailInput,
-  resolveNameAfterEmailVerification,
 } from "@/features/auth/authFlowUtils.mjs";
 
 const signupRoleConfigs = {
@@ -550,7 +550,7 @@ function SignupFormContent() {
     setPassword("");
     setConfirmPassword("");
     if (googleProfile.name) {
-      setFullName((prev) => (prev ? prev : googleProfile.name));
+      setFullName((prev) => applyTrustedProfileName(prev, googleProfile.name));
     }
     if (googleProfile.email) {
       setEmail((prev) => {
@@ -648,9 +648,6 @@ function SignupFormContent() {
       setEmail(normalizedEmail);
       setStudentEmailVerified(true);
       setStudentVerificationToken(res.verificationToken || "verified");
-      setFullName((prev) =>
-        resolveNameAfterEmailVerification(prev, normalizedEmail)
-      );
       setStudentOtpMsg("Email verified successfully!");
     } catch (err) {
       setStudentOtpError(
@@ -807,9 +804,6 @@ function SignupFormContent() {
       setAdminEmail(normalizedAdminEmail);
       setIsEmailVerified(true);
       setVerificationToken(data.verificationToken || "verified_token");
-      setAdminName((prev) =>
-        resolveNameAfterEmailVerification(prev, normalizedAdminEmail)
-      );
       setApplicantOtpMsg("Email verified successfully! You may now proceed.");
     } catch (err) {
       setApplicantOtpError(err.message || "Failed to verify code");

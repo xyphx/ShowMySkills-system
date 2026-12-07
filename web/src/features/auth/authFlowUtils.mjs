@@ -4,41 +4,12 @@ export function normalizeEmailInput(email = "") {
   return String(email ?? "").toLowerCase();
 }
 
-export function deriveNameFromEmail(email = "") {
-  const trimmed = String(email || "").trim().toLowerCase();
-  if (!trimmed || !trimmed.includes("@")) {
-    return "";
-  }
-
-  const localPart = trimmed.split("@")[0];
-  if (!localPart) {
-    return "";
-  }
-
-  // Strip subaddress tags like +work before building the readable name
-  const baseLocal = localPart.split("+")[0];
-  const tokens = baseLocal
-    .replace(/[._-]+/g, " ")
-    .replace(/\d+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-
-  if (tokens.length === 0) {
-    return "";
-  }
-
-  return tokens
-    .map((token) => token.charAt(0).toUpperCase() + token.slice(1).toLowerCase())
-    .join(" ");
-}
-
-export function resolveNameAfterEmailVerification(currentName = "", email = "") {
+export function applyTrustedProfileName(currentName = "", trustedName = "") {
   const existing = String(currentName ?? "");
   if (existing.trim()) {
     return existing;
   }
-  return deriveNameFromEmail(email);
+  return String(trustedName ?? "").trim();
 }
 
 export function getEmailVerificationPath(email) {
