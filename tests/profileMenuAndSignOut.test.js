@@ -14,7 +14,7 @@ const webAppDir = path.resolve(__dirname, '../web/src/app');
 
 test('Profile Menu Routes: Student routes exist and point to valid pages', () => {
   const studentRoutes = ['/profile', '/settings', '/help'];
-  
+
   for (const route of studentRoutes) {
     const routeSubpath = route.replace(/^\//, '');
     const pagePath = path.join(webAppDir, routeSubpath, 'page.jsx');
@@ -27,7 +27,7 @@ test('Profile Menu Routes: Student routes exist and point to valid pages', () =>
 
 test('Profile Menu Routes: Company routes exist and point to valid pages', () => {
   const companyRoutes = ['/company/profile', '/settings', '/help'];
-  
+
   for (const route of companyRoutes) {
     const routeSubpath = route.replace(/^\//, '');
     const pagePath = path.join(webAppDir, routeSubpath, 'page.jsx');
@@ -40,7 +40,7 @@ test('Profile Menu Routes: Company routes exist and point to valid pages', () =>
 
 test('Profile Menu Routes: Admin routes exist and do not link to non-existent pages', () => {
   const adminRoutes = ['/settings'];
-  
+
   for (const route of adminRoutes) {
     const routeSubpath = route.replace(/^\//, '');
     const pagePath = path.join(webAppDir, routeSubpath, 'page.jsx');

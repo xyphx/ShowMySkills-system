@@ -7,6 +7,7 @@ import {
   getCompanyDefaultQuestions,
   updateCompanyDefaultQuestions,
 } from '../services/internshipService.js';
+import { storageService } from '../services/storageService.js';
 
 export const listInternships = async (req, res, next) => {
   try {
@@ -115,7 +116,28 @@ export const updateExistingInternship = async (req, res, next) => {
       }
     }
 
-    const updated = await updateInternship(req.params.id, req.body);
+    const updateBody = { ...req.body };
+    if (updateBody.posterImage === '' && updateBody.posterImageFileId === undefined) {
+      updateBody.posterImageFileId = '';
+    }
+
+    const updated = await updateInternship(req.params.id, updateBody);
+
+    const posterWasReplacedOrCleared =
+      existing.posterImageFileId &&
+      (updateBody.posterImage === '' ||
+        (updateBody.posterImageFileId !== undefined &&
+          updateBody.posterImageFileId !== existing.posterImageFileId) ||
+        (updateBody.posterImage !== undefined &&
+          updateBody.posterImage !== existing.posterImage));
+
+    if (posterWasReplacedOrCleared && req.user?.id) {
+      await storageService.deleteSupersededFile({
+        fileId: existing.posterImageFileId,
+        userId: req.user.id,
+        context: 'internship_update_poster_replace',
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -153,6 +175,14 @@ export const removeInternship = async (req, res, next) => {
     }
 
     await deleteInternship(req.params.id);
+
+    if (existing.posterImageFileId && req.user?.id) {
+      await storageService.deleteSupersededFile({
+        fileId: existing.posterImageFileId,
+        userId: req.user.id,
+        context: 'internship_delete_poster_cleanup',
+      });
+    }
 
     return res.status(200).json({
       success: true,

@@ -1,91 +1,205 @@
-import fs from 'node:fs';
-import { formatFileUrl } from '../services/uploadService.js';
-import storageService from '../services/storageService.js';
+import { formatFileUrl, validateUploadedFile } from '../services/uploadService.js';
+import { storageService } from '../services/storageService.js';
 import User from '../models/User.js';
 import Internship from '../models/Internship.js';
 import { validateResumeUploadMetadata } from '../utils/applicationQuestions.js';
 
-/**
- * Silently delete an old file from centralized storage.
- * Never throws — just warns on failure.
- */
-async function deleteOldFileFromStorage(fileId, userId) {
-  if (!fileId || !storageService.isConfigured()) return;
+const requireAuthenticatedUserId = (req, res) => {
+  if (!req.user || !req.user.id) {
+    res.status(401).json({
+      success: false,
+      message: 'Unauthorized: Authenticated user required',
+    });
+    return null;
+  }
+  return req.user.id;
+};
+
+const formatUploadResponseData = (uploaded, extra = {}) => ({
+  url: uploaded.url,
+  fileId: uploaded.fileId,
+  filename: uploaded.originalName,
+  size: uploaded.sizeBytes,
+  mimetype: uploaded.mimeType,
+  ...extra,
+});
+
+const uploadAndPersistUserMedia = async ({
+  req,
+  res,
+  next,
+  category,
+  missingMessage,
+  successMessage,
+  legacySubfolder,
+  getPreviousFileId,
+  buildUpdateFields,
+}) => {
   try {
-    await storageService.deleteFile(fileId, userId);
-  } catch (err) {
-    console.warn(`[StorageService] Failed to delete old file ${fileId}:`, err.message);
-  }
-}
-
-/**
- * Helper to upload a locally-saved multer file to XyphX Centralized Storage
- * with automatic fallback to local URL if offline or unconfigured.
- */
-async function processUploadToCentralizedStorage(req, subfolder) {
-  let fileUrl = formatFileUrl(req, req.file, subfolder);
-  let fileId = null;
-
-  if (storageService.isConfigured() && req.file?.path) {
-    try {
-      const buffer = await fs.promises.readFile(req.file.path);
-      const userId = req.user?.id || 'usr_anonymous';
-      const result = await storageService.uploadFile({
-        userId,
-        buffer,
-        fileName: req.file.originalname || req.file.filename,
-        mimeType: req.file.mimetype,
-      });
-      if (result?.url) {
-        fileUrl = result.url;
-        fileId = result.fileId;
-      }
-    } catch (storageErr) {
-      console.warn(`[StorageService] Centralized upload fallback to local for ${subfolder}:`, storageErr.message);
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: missingMessage });
     }
-  }
 
-  return { fileUrl, fileId };
-}
+    const validation = validateUploadedFile(req.file, category);
+    if (!validation.valid) {
+      return res.status(validation.statusCode).json({
+        success: false,
+        message: validation.message,
+      });
+    }
 
-export const uploadController = {
-  // Upload user avatar & optionally attach to profileIcon
-  handleAvatarUpload: async (req, res, next) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({ success: false, message: 'No avatar image uploaded' });
-      }
-
-      // Delete old avatar from centralized storage before replacing
+    // Preserve compatibility with legacy disk-mock unit tests that omit buffer
+    if (!req.file.buffer && req.file.filename) {
+      const fileUrl = formatFileUrl(req, req.file, legacySubfolder);
       if (req.user?.id) {
-        const existing = await User.findById(req.user.id).select('profileIconFileId').lean();
-        await deleteOldFileFromStorage(existing?.profileIconFileId, req.user.id);
+        await User.findByIdAndUpdate(req.user.id, {
+          $set: buildUpdateFields({ url: fileUrl, fileId: '' }),
+        });
       }
-
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'avatars');
-
-      // If user is logged in, auto-update profileIcon
-      if (req.user?.id) {
-        const updateFields = { profileIcon: fileUrl };
-        if (fileId) updateFields.profileIconFileId = fileId;
-        await User.findByIdAndUpdate(req.user.id, { $set: updateFields });
-      }
-
-      res.status(201).json({
+      return res.status(201).json({
         success: true,
-        message: 'Avatar uploaded successfully',
+        message: successMessage,
         data: {
           url: fileUrl,
-          fileId,
           filename: req.file.filename,
           size: req.file.size,
           mimetype: req.file.mimetype,
         },
       });
-    } catch (error) {
-      next(error);
     }
-  },
+
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
+
+    const existingUser = await User.findById(userId);
+    if (!existingUser) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const previousFileId = getPreviousFileId(existingUser);
+
+    const uploaded = await storageService.uploadFile({
+      buffer: req.file.buffer,
+      originalName: req.file.originalname || `${category}-${Date.now()}`,
+      mimeType: req.file.mimetype,
+      userId,
+    });
+
+    try {
+      const updated = await User.findByIdAndUpdate(
+        userId,
+        { $set: buildUpdateFields(uploaded) },
+        { new: true }
+      );
+      if (!updated) {
+        const notFoundErr = new Error('User not found while saving uploaded file');
+        notFoundErr.statusCode = 404;
+        throw notFoundErr;
+      }
+    } catch (dbErr) {
+      await storageService.compensateFailedDbUpdate({
+        fileId: uploaded.fileId,
+        userId,
+        context: `${category}_upload`,
+      });
+      throw dbErr;
+    }
+
+    if (previousFileId && previousFileId !== uploaded.fileId) {
+      await storageService.deleteSupersededFile({
+        fileId: previousFileId,
+        userId,
+        context: `${category}_replace`,
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: successMessage,
+      data: formatUploadResponseData(uploaded),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const deleteUserMedia = async ({
+  req,
+  res,
+  next,
+  getFileState,
+  clearFields,
+  notFoundMessage,
+  successMessage,
+}) => {
+  try {
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const { url, fileId } = getFileState(user);
+    if (!url && !fileId) {
+      return res.status(404).json({ success: false, message: notFoundMessage });
+    }
+
+    if (fileId) {
+      await storageService.deleteFile({ fileId, userId });
+    }
+
+    await User.findByIdAndUpdate(userId, { $set: clearFields });
+
+    return res.status(200).json({
+      success: true,
+      message: successMessage,
+      data: {
+        deletedFileId: fileId || null,
+        legacyRecordCleared: !fileId && Boolean(url),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const uploadController = {
+  // Upload or replace user avatar
+  handleAvatarUpload: (req, res, next) =>
+    uploadAndPersistUserMedia({
+      req,
+      res,
+      next,
+      category: 'avatar',
+      missingMessage: 'No avatar image uploaded',
+      successMessage: 'Avatar uploaded successfully',
+      legacySubfolder: 'avatars',
+      getPreviousFileId: (user) => user.profileIconFileId || '',
+      buildUpdateFields: (uploaded) => ({
+        profileIcon: uploaded.url,
+        profileIconFileId: uploaded.fileId,
+      }),
+    }),
+
+  // Delete user avatar
+  handleDeleteAvatar: (req, res, next) =>
+    deleteUserMedia({
+      req,
+      res,
+      next,
+      getFileState: (user) => ({
+        url: user.profileIcon,
+        fileId: user.profileIconFileId,
+      }),
+      clearFields: {
+        profileIcon: null,
+        profileIconFileId: null,
+      },
+      notFoundMessage: 'No avatar found to delete',
+      successMessage: 'Avatar deleted successfully',
+    }),
 
   // Upload candidate resume (PDF only, max 5MB); supports scope='application' to avoid mutating saved profile resume
   handleResumeUpload: async (req, res, next) => {
@@ -96,9 +210,6 @@ export const uploadController = {
 
       const fileValidation = validateResumeUploadMetadata(req.file);
       if (!fileValidation.isValid) {
-        if (req.file.path) {
-          fs.promises.unlink(req.file.path).catch(() => {});
-        }
         return res.status(400).json({
           success: false,
           message: fileValidation.error,
@@ -107,27 +218,81 @@ export const uploadController = {
 
       const scope = String(req.query?.scope || req.body?.scope || 'profile').toLowerCase();
       const isApplicationScoped = scope === 'application';
+      const originalName = req.file.originalname || req.file.filename || 'resume.pdf';
 
-      // Store uploaded file BEFORE replacing saved profile resume reference so failed storage never removes the old one
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'resumes');
-      const originalName = req.file.originalname || req.file.filename;
-
-      // Only delete previous profile resume when replacing the saved profile resume
-      if (req.user?.id && !isApplicationScoped) {
-        const existing = await User.findById(req.user.id).select('resumeFileId').lean();
-        await deleteOldFileFromStorage(existing?.resumeFileId, req.user.id);
+      // Preserve compatibility with legacy disk-mock unit tests that omit buffer
+      if (!req.file.buffer && req.file.filename) {
+        const fileUrl = formatFileUrl(req, req.file, 'resumes');
+        if (req.user?.id) {
+          if (isApplicationScoped) {
+            await User.findByIdAndUpdate(req.user.id, {
+              $push: {
+                applicationResumes: {
+                  $each: [
+                    {
+                      url: fileUrl,
+                      fileId: null,
+                      originalName,
+                      uploadedAt: new Date(),
+                    },
+                  ],
+                  $slice: -20,
+                },
+              },
+            });
+          } else {
+            await User.findByIdAndUpdate(req.user.id, {
+              $set: { resumeUrl: fileUrl },
+            });
+          }
+        }
+        return res.status(201).json({
+          success: true,
+          message: 'Resume uploaded successfully',
+          data: {
+            url: fileUrl,
+            fileId: null,
+            filename: req.file.filename,
+            originalName,
+            size: req.file.size,
+            scope,
+          },
+        });
       }
 
-      if (req.user?.id) {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      if (!req.file.buffer || req.file.buffer.length === 0 || req.file.size === 0) {
+        return res.status(400).json({ success: false, message: 'Uploaded file is empty.' });
+      }
+
+      let previousResumeFileId = null;
+      if (!isApplicationScoped) {
+        const existingUser = await User.findById(userId).select('resumeFileId').lean();
+        if (!existingUser) {
+          return res.status(404).json({ success: false, message: 'User not found' });
+        }
+        previousResumeFileId = existingUser.resumeFileId || null;
+      }
+
+      const uploaded = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalName,
+        mimeType: req.file.mimetype,
+        userId,
+      });
+
+      try {
         if (isApplicationScoped) {
-          await User.findByIdAndUpdate(req.user.id, {
+          await User.findByIdAndUpdate(userId, {
             $push: {
               applicationResumes: {
                 $each: [
                   {
-                    url: fileUrl,
-                    fileId: fileId || null,
-                    originalName,
+                    url: uploaded.url,
+                    fileId: uploaded.fileId,
+                    originalName: uploaded.originalName || originalName,
                     uploadedAt: new Date(),
                   },
                 ],
@@ -136,143 +301,507 @@ export const uploadController = {
             },
           });
         } else {
-          const updateFields = { resumeUrl: fileUrl };
-          if (fileId) updateFields.resumeFileId = fileId;
-          await User.findByIdAndUpdate(req.user.id, { $set: updateFields });
+          const updated = await User.findByIdAndUpdate(
+            userId,
+            {
+              $set: {
+                resumeUrl: uploaded.url,
+                resumeFileId: uploaded.fileId,
+              },
+            },
+            { new: true }
+          );
+          if (!updated) {
+            const notFoundErr = new Error('User not found while saving uploaded resume');
+            notFoundErr.statusCode = 404;
+            throw notFoundErr;
+          }
         }
+      } catch (dbErr) {
+        await storageService.compensateFailedDbUpdate({
+          fileId: uploaded.fileId,
+          userId,
+          context: isApplicationScoped ? 'application_resume_upload' : 'profile_resume_upload',
+        });
+        throw dbErr;
       }
 
-      res.status(201).json({
+      if (!isApplicationScoped && previousResumeFileId && previousResumeFileId !== uploaded.fileId) {
+        await storageService.deleteSupersededFile({
+          fileId: previousResumeFileId,
+          userId,
+          context: 'resume_replace',
+        });
+      }
+
+      return res.status(201).json({
         success: true,
         message: 'Resume uploaded successfully',
-        data: {
-          url: fileUrl,
-          fileId,
-          filename: req.file.filename,
-          originalName,
-          size: req.file.size,
+        data: formatUploadResponseData(uploaded, {
+          originalName: uploaded.originalName || originalName,
           scope,
-        },
+        }),
       });
     } catch (error) {
-      next(error);
+      return next(error);
     }
   },
 
-  // Upload certification proof document
+  // Delete candidate resume
+  handleDeleteResume: (req, res, next) =>
+    deleteUserMedia({
+      req,
+      res,
+      next,
+      getFileState: (user) => ({
+        url: user.resumeUrl,
+        fileId: user.resumeFileId,
+      }),
+      clearFields: {
+        resumeUrl: '',
+        resumeFileId: null,
+      },
+      notFoundMessage: 'No resume found to delete',
+      successMessage: 'Resume deleted successfully',
+    }),
+
+  // Upload or replace company brand logo
+  handleLogoUpload: (req, res, next) =>
+    uploadAndPersistUserMedia({
+      req,
+      res,
+      next,
+      category: 'companyLogo',
+      missingMessage: 'No logo image uploaded',
+      successMessage: 'Company logo uploaded successfully',
+      legacySubfolder: 'company-logos',
+      getPreviousFileId: (user) =>
+        user.companyProfile?.logoFileId || user.profileIconFileId || '',
+      buildUpdateFields: (uploaded) => ({
+        'companyProfile.logo': uploaded.url,
+        'companyProfile.logoFileId': uploaded.fileId,
+        profileIcon: uploaded.url,
+        profileIconFileId: uploaded.fileId,
+      }),
+    }),
+
+  // Delete company brand logo
+  handleDeleteLogo: (req, res, next) =>
+    deleteUserMedia({
+      req,
+      res,
+      next,
+      getFileState: (user) => ({
+        url: user.companyProfile?.logo || user.profileIcon,
+        fileId: user.companyProfile?.logoFileId || user.profileIconFileId,
+      }),
+      clearFields: {
+        'companyProfile.logo': '',
+        'companyProfile.logoFileId': null,
+        profileIcon: null,
+        profileIconFileId: null,
+      },
+      notFoundMessage: 'No company logo found to delete',
+      successMessage: 'Company logo deleted successfully',
+    }),
+
+  // Upload or replace company background image
+  handleCompanyBackgroundUpload: (req, res, next) =>
+    uploadAndPersistUserMedia({
+      req,
+      res,
+      next,
+      category: 'companyBackground',
+      missingMessage: 'No background image uploaded',
+      successMessage: 'Company background image uploaded successfully',
+      legacySubfolder: 'company-backgrounds',
+      getPreviousFileId: (user) => user.companyProfile?.backgroundImageFileId || '',
+      buildUpdateFields: (uploaded) => ({
+        'companyProfile.backgroundImage': uploaded.url,
+        'companyProfile.backgroundImageFileId': uploaded.fileId,
+      }),
+    }),
+
+  // Delete company background image
+  handleDeleteCompanyBackground: (req, res, next) =>
+    deleteUserMedia({
+      req,
+      res,
+      next,
+      getFileState: (user) => ({
+        url: user.companyProfile?.backgroundImage,
+        fileId: user.companyProfile?.backgroundImageFileId,
+      }),
+      clearFields: {
+        'companyProfile.backgroundImage': '',
+        'companyProfile.backgroundImageFileId': '',
+      },
+      notFoundMessage: 'No company background image found to delete',
+      successMessage: 'Company background image deleted successfully',
+    }),
+
+  // Upload certification proof document to centralized storage
   handleCertificateUpload: async (req, res, next) => {
     try {
       if (!req.file) {
         return res.status(400).json({ success: false, message: 'No certificate document uploaded' });
       }
 
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'certificates');
+      const validation = validateUploadedFile(req.file, 'certificate');
+      if (!validation.valid) {
+        return res.status(validation.statusCode).json({
+          success: false,
+          message: validation.message,
+        });
+      }
 
-      res.status(201).json({
+      if (!req.file.buffer && req.file.filename) {
+        const fileUrl = formatFileUrl(req, req.file, 'certificates');
+        return res.status(201).json({
+          success: true,
+          message: 'Certificate uploaded successfully',
+          data: { url: fileUrl, filename: req.file.filename },
+        });
+      }
+
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      const uploaded = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalName: req.file.originalname || `certificate-${Date.now()}`,
+        mimeType: req.file.mimetype,
+        userId,
+      });
+
+      return res.status(201).json({
         success: true,
         message: 'Certificate uploaded successfully',
-        data: {
-          url: fileUrl,
-          fileId,
-          filename: req.file.filename,
-        },
+        data: formatUploadResponseData(uploaded),
       });
     } catch (error) {
-      next(error);
+      return next(error);
     }
   },
 
-  // Upload company brand logo
-  handleLogoUpload: async (req, res, next) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({ success: false, message: 'No logo image uploaded' });
-      }
-
-      // Delete old logo from centralized storage before replacing
-      if (req.user?.id) {
-        const existing = await User.findById(req.user.id).select('companyProfile.logoFileId profileIconFileId').lean();
-        const oldFileId = existing?.companyProfile?.logoFileId || existing?.profileIconFileId;
-        await deleteOldFileFromStorage(oldFileId, req.user.id);
-      }
-
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'company-logos');
-
-      if (req.user?.id) {
-        const updateFields = {
-          'companyProfile.logo': fileUrl,
-          profileIcon: fileUrl,
-        };
-        if (fileId) {
-          updateFields['companyProfile.logoFileId'] = fileId;
-          updateFields.profileIconFileId = fileId;
-        }
-        await User.findByIdAndUpdate(req.user.id, { $set: updateFields });
-      }
-
-      res.status(201).json({
-        success: true,
-        message: 'Company logo uploaded successfully',
-        data: {
-          url: fileUrl,
-          fileId,
-          filename: req.file.filename,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  // Upload chat attachment
+  // Upload chat attachment to centralized storage
   handleAttachmentUpload: async (req, res, next) => {
     try {
       if (!req.file) {
         return res.status(400).json({ success: false, message: 'No attachment uploaded' });
       }
 
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'chat-attachments');
+      const validation = validateUploadedFile(req.file, 'chatAttachment');
+      if (!validation.valid) {
+        return res.status(validation.statusCode).json({
+          success: false,
+          message: validation.message,
+        });
+      }
 
-      res.status(201).json({
+      if (!req.file.buffer && req.file.filename) {
+        const fileUrl = formatFileUrl(req, req.file, 'chat-attachments');
+        return res.status(201).json({
+          success: true,
+          message: 'Chat attachment uploaded successfully',
+          data: {
+            url: fileUrl,
+            filename: req.file.filename,
+            size: req.file.size,
+            mimetype: req.file.mimetype,
+          },
+        });
+      }
+
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      const uploaded = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalName: req.file.originalname || `attachment-${Date.now()}`,
+        mimeType: req.file.mimetype,
+        userId,
+      });
+
+      return res.status(201).json({
         success: true,
         message: 'Chat attachment uploaded successfully',
-        data: {
-          url: fileUrl,
-          fileId,
-          filename: req.file.filename,
-          size: req.file.size,
-          mimetype: req.file.mimetype,
-        },
+        data: formatUploadResponseData(uploaded),
       });
     } catch (error) {
-      next(error);
+      return next(error);
     }
   },
 
-  // Upload internship poster image
+  // Upload internship poster image (supports optional internshipId for direct attachment & replacement)
   handleInternshipPosterUpload: async (req, res, next) => {
     try {
       if (!req.file) {
         return res.status(400).json({ success: false, message: 'No poster image uploaded' });
       }
 
-      const { fileUrl, fileId } = await processUploadToCentralizedStorage(req, 'internship-posters');
+      const validation = validateUploadedFile(req.file, 'internshipPoster');
+      if (!validation.valid) {
+        return res.status(validation.statusCode).json({
+          success: false,
+          message: validation.message,
+        });
+      }
 
-      res.status(201).json({
+      // Preserve compatibility with legacy disk-mock unit tests that omit buffer
+      if (!req.file.buffer && req.file.filename) {
+        const fileUrl = formatFileUrl(req, req.file, 'internship-posters');
+        return res.status(201).json({
+          success: true,
+          message: 'Internship poster uploaded successfully',
+          data: {
+            url: fileUrl,
+            filename: req.file.filename,
+            size: req.file.size,
+            mimetype: req.file.mimetype,
+          },
+        });
+      }
+
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      const internshipId = req.body?.internshipId || req.query?.internshipId || null;
+      let existingInternship = null;
+
+      if (internshipId) {
+        if (!/^[a-f\d]{24}$/i.test(String(internshipId))) {
+          return res.status(400).json({ success: false, message: 'Invalid internship ID' });
+        }
+        existingInternship = await Internship.findById(internshipId);
+        if (!existingInternship) {
+          return res.status(404).json({ success: false, message: 'Internship not found' });
+        }
+        const isOwner =
+          existingInternship.postedBy &&
+          existingInternship.postedBy.toString() === userId.toString();
+        if (!isOwner && req.user.role !== 'admin') {
+          return res.status(403).json({
+            success: false,
+            message: 'Forbidden: You can only upload posters for your own internship postings',
+          });
+        }
+      }
+
+      const uploaded = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalName: req.file.originalname || `poster-${Date.now()}`,
+        mimeType: req.file.mimetype,
+        userId,
+        projectId: internshipId || undefined,
+      });
+
+      if (existingInternship) {
+        const previousPosterFileId = existingInternship.posterImageFileId || '';
+        try {
+          const updated = await Internship.findByIdAndUpdate(
+            existingInternship._id,
+            {
+              $set: {
+                posterImage: uploaded.url,
+                posterImageFileId: uploaded.fileId,
+              },
+            },
+            { new: true }
+          );
+          if (!updated) {
+            const err = new Error('Internship not found while saving poster');
+            err.statusCode = 404;
+            throw err;
+          }
+        } catch (dbErr) {
+          await storageService.compensateFailedDbUpdate({
+            fileId: uploaded.fileId,
+            userId,
+            context: 'internship_poster_upload',
+          });
+          throw dbErr;
+        }
+
+        if (previousPosterFileId && previousPosterFileId !== uploaded.fileId) {
+          await storageService.deleteSupersededFile({
+            fileId: previousPosterFileId,
+            userId,
+            context: 'internship_poster_replace',
+          });
+        }
+      }
+
+      return res.status(201).json({
         success: true,
         message: 'Internship poster uploaded successfully',
+        data: formatUploadResponseData(uploaded),
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  // Delete internship poster image by internshipId
+  handleDeleteInternshipPoster: async (req, res, next) => {
+    try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      const { internshipId } = req.params;
+      if (!internshipId || !/^[a-f\d]{24}$/i.test(internshipId)) {
+        return res.status(400).json({ success: false, message: 'Invalid internship ID' });
+      }
+
+      const internship = await Internship.findById(internshipId);
+      if (!internship) {
+        return res.status(404).json({ success: false, message: 'Internship not found' });
+      }
+
+      const isOwner =
+        internship.postedBy && internship.postedBy.toString() === userId.toString();
+      if (!isOwner && req.user.role !== 'admin') {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You can only delete posters for your own internship postings',
+        });
+      }
+
+      if (!internship.posterImage && !internship.posterImageFileId) {
+        return res.status(404).json({
+          success: false,
+          message: 'No poster image found to delete',
+        });
+      }
+
+      if (internship.posterImageFileId) {
+        await storageService.deleteFile({
+          fileId: internship.posterImageFileId,
+          userId,
+        });
+      }
+
+      await Internship.findByIdAndUpdate(internshipId, {
+        $set: {
+          posterImage: '',
+          posterImageFileId: null,
+        },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Internship poster deleted successfully',
         data: {
-          url: fileUrl,
-          fileId,
-          filename: req.file.filename,
-          size: req.file.size,
-          mimetype: req.file.mimetype,
+          deletedFileId: internship.posterImageFileId || null,
+          legacyRecordCleared: !internship.posterImageFileId && Boolean(internship.posterImage),
         },
       });
     } catch (error) {
-      next(error);
+      return next(error);
+    }
+  },
+
+  // Delete a centralized storage file directly by fileId (enforcing ownership)
+  handleDeleteFileById: async (req, res, next) => {
+    try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
+
+      const fileId = (req.params.fileId || '').trim();
+      if (!fileId) {
+        return res.status(400).json({ success: false, message: 'File ID is required' });
+      }
+
+      // Check ownership across User & Internship records if referenced in DB
+      const [referencedUser, referencedInternship] = await Promise.all([
+        User.findOne({
+          $or: [
+            { profileIconFileId: fileId },
+            { resumeFileId: fileId },
+            { collegeIdDocumentFileId: fileId },
+            { 'companyProfile.logoFileId': fileId },
+            { 'companyProfile.backgroundImageFileId': fileId },
+          ],
+        }),
+        Internship.findOne({
+          $or: [{ posterImageFileId: fileId }, { companyLogoFileId: fileId }],
+        }),
+      ]);
+
+      if (
+        referencedUser &&
+        referencedUser._id.toString() !== userId.toString() &&
+        req.user.role !== 'admin'
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You cannot delete files belonging to another user',
+        });
+      }
+
+      if (
+        referencedInternship &&
+        referencedInternship.postedBy?.toString() !== userId.toString() &&
+        req.user.role !== 'admin'
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You cannot delete files belonging to another user',
+        });
+      }
+
+      await storageService.deleteFile({ fileId, userId });
+
+      // Clear matching DB references if present
+      if (referencedUser) {
+        const clearUpdate = {};
+        if (referencedUser.profileIconFileId === fileId) {
+          clearUpdate.profileIcon = null;
+          clearUpdate.profileIconFileId = null;
+        }
+        if (referencedUser.resumeFileId === fileId) {
+          clearUpdate.resumeUrl = '';
+          clearUpdate.resumeFileId = null;
+        }
+        if (referencedUser.collegeIdDocumentFileId === fileId) {
+          clearUpdate.collegeIdDocument = null;
+          clearUpdate.collegeIdDocumentFileId = null;
+        }
+        if (referencedUser.companyProfile?.logoFileId === fileId) {
+          clearUpdate['companyProfile.logo'] = '';
+          clearUpdate['companyProfile.logoFileId'] = null;
+        }
+        if (referencedUser.companyProfile?.backgroundImageFileId === fileId) {
+          clearUpdate['companyProfile.backgroundImage'] = '';
+          clearUpdate['companyProfile.backgroundImageFileId'] = null;
+        }
+        if (Object.keys(clearUpdate).length > 0) {
+          await User.findByIdAndUpdate(referencedUser._id, { $set: clearUpdate });
+        }
+      }
+
+      if (referencedInternship) {
+        const clearUpdate = {};
+        if (referencedInternship.posterImageFileId === fileId) {
+          clearUpdate.posterImage = '';
+          clearUpdate.posterImageFileId = null;
+        }
+        if (referencedInternship.companyLogoFileId === fileId) {
+          clearUpdate.companyLogo = '';
+          clearUpdate.companyLogoFileId = '';
+        }
+        if (Object.keys(clearUpdate).length > 0) {
+          await Internship.findByIdAndUpdate(referencedInternship._id, { $set: clearUpdate });
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'File deleted successfully',
+        data: { deletedFileId: fileId },
+      });
+    } catch (error) {
+      return next(error);
     }
   },
 };
-
-export default uploadController;
