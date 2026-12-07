@@ -1,5 +1,6 @@
 import storageService from '../services/storageService.js';
 import User from '../models/User.js';
+import Application from '../models/Application.js';
 
 export const mediaController = {
   /**
@@ -83,6 +84,15 @@ export const mediaController = {
           success: false,
           message: 'userId is required to delete file from centralized storage.',
         });
+      }
+
+      const resumeOwner = await User.findOne({ _id: userId, resumeFileId: fileId }).select('resumeUrl').lean();
+      const resumeReferenceQuery = [
+        { 'candidateSnapshot.resumeFileId': fileId },
+        ...(resumeOwner?.resumeUrl ? [{ 'candidateSnapshot.resumeUrl': resumeOwner.resumeUrl }] : []),
+      ];
+      if (await Application.exists({ $or: resumeReferenceQuery })) {
+        return res.status(409).json({ success: false, message: 'This resume is preserved by an existing application.' });
       }
 
       const deleteResult = await storageService.deleteFile(fileId, userId);

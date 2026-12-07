@@ -11,6 +11,29 @@ import {
 } from '../services/uploadService.js';
 import { submissionRateLimiter } from '../middleware/security.js';
 
+const resumeUploadMiddleware = (req, res, next) => {
+  uploadResume.single('file')(req, res, (error) => {
+    if (!error) return next();
+
+    if (error.code?.startsWith('LIMIT_')) {
+      error.statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    } else if (error.message?.startsWith('Invalid document format.')) {
+      error.statusCode = 400;
+    }
+
+    next(error);
+  });
+};
+
+const avatarUploadMiddleware = (req, res, next) => {
+  uploadAvatar.single('file')(req, res, (error) => {
+    if (!error) return next();
+    if (error.code?.startsWith('LIMIT_')) error.statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    else if (error.message?.startsWith('Invalid file format.')) error.statusCode = 400;
+    next(error);
+  });
+};
+
 const router = Router();
 
 router.use(authMiddleware);
@@ -53,35 +76,20 @@ router.use(submissionRateLimiter);
  *                   type: object
  *                   properties:
  *                     url: { type: string, example: 'http://localhost:5000/uploads/avatars/avatar-123.jpg' }
+ *                     profileIcon: { type: string, example: 'http://localhost:5000/uploads/avatars/avatar-123.jpg' }
  *                     filename: { type: string, example: 'avatar-123.jpg' }
  *                     size: { type: integer, example: 450000 }
  *       400:
  *         description: No file attached or invalid file extension
  */
-router.post('/avatar', uploadAvatar.single('file'), uploadController.handleAvatarUpload);
-
-const handleResumeUploadMiddleware = (req, res, next) => {
-  uploadResume.single('file')(req, res, (err) => {
-    if (!err) return next();
-    if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({
-        success: false,
-        message: 'Resume file size must be 5 MB or smaller.',
-      });
-    }
-    return res.status(err.statusCode || 400).json({
-      success: false,
-      message: err.message || 'Invalid resume file upload.',
-    });
-  });
-};
+router.post('/avatar', avatarUploadMiddleware, uploadController.handleAvatarUpload);
 
 /**
  * @openapi
  * /api/upload/resume:
  *   post:
- *     summary: Upload student resume (PDF only, up to 5MB)
- *     description: Uploads a PDF resume document and binds the file URL to the candidate profile (or applicationResumes when scope=application).
+ *     summary: Upload student resume (PDF, DOC, DOCX up to 10MB)
+ *     description: Uploads a resume document and automatically binds the file URL to the candidate profile.
  *     security:
  *       - bearerAuth: []
  *     tags:
@@ -98,7 +106,7 @@ const handleResumeUploadMiddleware = (req, res, next) => {
  *               file:
  *                 type: string
  *                 format: binary
- *                 description: PDF resume document up to 5MB
+ *                 description: Resume document (PDF, DOC, DOCX up to 10MB)
  *     responses:
  *       201:
  *         description: Resume uploaded successfully
@@ -113,11 +121,13 @@ const handleResumeUploadMiddleware = (req, res, next) => {
  *                   type: object
  *                   properties:
  *                     url: { type: string, example: 'http://localhost:5000/uploads/resumes/resume-456.pdf' }
+ *                     resumeUrl: { type: string, example: 'http://localhost:5000/uploads/resumes/resume-456.pdf' }
  *                     filename: { type: string, example: 'resume-456.pdf' }
  *       400:
- *         description: No file attached, unsupported format, or file exceeds 5MB
+ *         description: No file attached or invalid file format
  */
-router.post('/resume', handleResumeUploadMiddleware, uploadController.handleResumeUpload);
+router.post('/resume', resumeUploadMiddleware, uploadController.handleResumeUpload);
+router.get('/resume/download', uploadController.handleResumeDownload);
 
 /**
  * @openapi

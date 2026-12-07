@@ -423,6 +423,9 @@ router.put('/plans/:id', planController.updatePlan);
  *         description: Plans reset to default
  */
 router.post('/plans/reset', planController.resetPlans);
+
+/**
+ * @openapi
  * /api/admin/tickets:
  *   get:
  *     summary: List customer and user support tickets with status filter and search

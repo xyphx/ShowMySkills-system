@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 class MemoryStorage {
   values = new Map();
@@ -15,7 +16,7 @@ globalThis.localStorage = local;
 globalThis.sessionStorage = session;
 process.env.NEXT_PUBLIC_API_URL = "http://api.test/api";
 
-const { apiRequest, authService, notificationService, planService, tokenStorage } = await import("../web/src/services/apiClient.js");
+const { apiRequest, authService, collegeService, notificationService, planService, tokenStorage, uploadService } = await import("../web/src/services/apiClient.js");
 
 test("token storage supports persistent and tab-only sessions and clears both", () => {
   tokenStorage.setTokens({ accessToken: "access-a", refreshToken: "refresh-a" });
@@ -48,6 +49,83 @@ test("API client sends Bearer access token and allows public calls without one",
   await apiRequest("/protected");
   assert.equal(calls[1].options.headers.Authorization, "Bearer safe-access");
   assert.equal(calls[1].url, "http://api.test/api/protected");
+  t.after(() => tokenStorage.clearTokens());
+});
+
+test("profile upload services send authenticated multipart avatar and resume requests", async (t) => {
+  tokenStorage.setTokens({ accessToken: "profile-upload-token" });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return Response.json({ success: true, data: { url: "saved-url" } }, { status: 201 });
+  };
+  const avatar = new Blob(["avatar"], { type: "image/png" });
+  const resume = new Blob(["resume"], { type: "application/pdf" });
+
+  await uploadService.uploadAvatar(avatar);
+  await uploadService.uploadResume(resume);
+
+  assert.equal(calls[0].url, "http://api.test/api/upload/avatar");
+  assert.equal(calls[1].url, "http://api.test/api/upload/resume");
+  for (const call of calls) {
+    assert.equal(call.options.method, "POST");
+    assert.equal(call.options.headers.Authorization, "Bearer profile-upload-token");
+    assert.ok(call.options.body instanceof FormData);
+    assert.equal(call.options.body.get("file").size > 0, true);
+    assert.equal(call.options.headers["Content-Type"], undefined);
+  }
+  t.after(() => tokenStorage.clearTokens());
+});
+
+test("avatar upload failures are surfaced to the profile UI", async (t) => {
+  tokenStorage.setTokens({ accessToken: "avatar-upload-token" });
+  globalThis.fetch = async () => Response.json(
+    { success: false, message: "Image is too large" },
+    { status: 413 }
+  );
+  const avatar = new Blob(["avatar"], { type: "image/png" });
+  await assert.rejects(uploadService.uploadAvatar(avatar), /Image is too large/);
+  t.after(() => tokenStorage.clearTokens());
+});
+
+test("resume downloads use an authenticated API proxy for local and centralized references", async (t) => {
+  tokenStorage.setTokens({ accessToken: "resume-download-token" });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return new Response("private resume", { status: 200, headers: { "Content-Type": "application/pdf" } });
+  };
+
+  const blob = await uploadService.downloadResume("http://api.test/uploads/resumes/student.pdf");
+  assert.equal(await blob.text(), "private resume");
+  assert.equal(calls[0].url, "http://api.test/api/upload/resume/download");
+  assert.equal(calls[0].options.headers.Authorization, "Bearer resume-download-token");
+
+  await uploadService.downloadResume("https://storage.example/private-file", "application-1");
+  assert.equal(calls[1].url, "http://api.test/api/upload/resume/download?applicationId=application-1");
+  assert.equal(calls[1].options.headers.Authorization, "Bearer resume-download-token");
+  await assert.rejects(uploadService.downloadResume(""), /No resume is available/);
+  t.after(() => tokenStorage.clearTokens());
+});
+
+test("profile update service returns saved profile data and surfaces save errors", async (t) => {
+  tokenStorage.setTokens({ accessToken: "profile-edit-token" });
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({ success: true, data: { name: "Updated Student", completionPercentage: 70 } });
+  };
+  const saved = await authService.updateCurrentUser({ name: "Updated Student" });
+  assert.equal(request.url, "http://api.test/api/auth/me");
+  assert.equal(request.options.method, "PUT");
+  assert.equal(request.options.headers.Authorization, "Bearer profile-edit-token");
+  assert.equal(saved.data.name, "Updated Student");
+
+  globalThis.fetch = async () => Response.json(
+    { success: false, message: "Profile validation failed" },
+    { status: 400 }
+  );
+  await assert.rejects(authService.updateCurrentUser({ name: "" }), /Profile validation failed/);
   t.after(() => tokenStorage.clearTokens());
 });
 
@@ -225,6 +303,29 @@ test("notification read action uses the shared API client with the selected ID",
   assert.deepEqual(JSON.parse(call.options.body), { notificationId: "notification-1" });
 });
 
+test("college students page uses the authenticated college roster and stable directory IDs", async (t) => {
+  tokenStorage.setTokens({ accessToken: "college-access" });
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({ success: true, data: [] });
+  };
+
+  await collegeService.getStudents();
+  assert.equal(request.url, "http://api.test/api/users/college/students");
+  assert.equal(request.options.headers.Authorization, "Bearer college-access");
+
+  const collegePage = await readFile(new URL("../web/src/app/college/students/page.jsx", import.meta.url), "utf8");
+  const peoplePage = await readFile(new URL("../web/src/app/student/people/page.jsx", import.meta.url), "utf8");
+  assert.match(collegePage, /collegeService\.getStudents\(\)/);
+  assert.match(collegePage, /id: u\._id \|\| u\.id/);
+  assert.match(collegePage, /email: u\.email/);
+  assert.match(collegePage, /u\.collegeIdVerified \? "verified" : "pending"/);
+  assert.match(peoplePage, /id: u\._id \|\| u\.id \|\| i \+ 1/);
+  assert.match(peoplePage, /student\/chats\?user=\$\{candidate\.id\}/);
+  t.after(() => tokenStorage.clearTokens());
+});
+
 test("planService calls role-specific endpoints and provides resilient fallback", async () => {
   tokenStorage.clearTokens();
   let calls = [];
@@ -232,12 +333,9 @@ test("planService calls role-specific endpoints and provides resilient fallback"
     calls.push({ url, options });
     return Response.json({ success: true, data: [{ name: "Custom Tier", price: "299" }] });
   };
-
   const studentPlans = await planService.getPlans("student");
   assert.equal(calls[0].url, "http://api.test/api/plans?role=student");
   assert.equal(studentPlans[0].name, "Custom Tier");
-
-  // Test admin plan update
   calls = [];
   tokenStorage.setTokens({ accessToken: "admin-jwt" });
   await planService.updatePlan("student-plus", { price: "499" });

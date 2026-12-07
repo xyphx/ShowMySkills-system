@@ -51,15 +51,32 @@ const imageFilter = (req, file, cb) => {
   }
 };
 
+const avatarFilter = (req, file, cb) => {
+  if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) return cb(null, true);
+  cb(new Error('Invalid file format. Only JPEG, PNG, and WebP avatar images are allowed.'));
+};
+
 const pdfResumeFilter = (req, file, cb) => {
-  const check = validateResumeUploadMetadata(file);
-  if (check.isValid) {
-    cb(null, true);
-  } else {
-    const err = new Error(check.error);
-    err.statusCode = 400;
-    cb(err);
+  const applicationScoped = String(req.query?.scope || req.body?.scope || 'profile').toLowerCase() === 'application';
+  if (applicationScoped) {
+    const check = validateResumeUploadMetadata(file);
+    if (!check.isValid) {
+      const err = new Error(check.error);
+      err.statusCode = 400;
+      return cb(err);
+    }
+    return cb(null, true);
   }
+  const allowed = new Set([
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ]);
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (allowed.has(file.mimetype) && (!ext || ['.pdf', '.doc', '.docx'].includes(ext))) return cb(null, true);
+  const err = new Error('Invalid document format. Only PDF, DOC, and DOCX files are allowed.');
+  err.statusCode = 400;
+  return cb(err);
 };
 
 const mixedProofFilter = (req, file, cb) => {
@@ -80,12 +97,12 @@ const mixedProofFilter = (req, file, cb) => {
 export const uploadAvatar = multer({
   storage: createStorage('avatars'),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
-  fileFilter: imageFilter,
+  fileFilter: avatarFilter,
 });
 
 export const uploadResume = multer({
   storage: createStorage('resumes'),
-  limits: { fileSize: MAX_RESUME_BYTES }, // 5MB PDF only
+  limits: { fileSize: 10 * 1024 * 1024 }, // Profile resumes allow up to 10MB; application resumes are limited to 5MB PDF.
   fileFilter: pdfResumeFilter,
 });
 

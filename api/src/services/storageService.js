@@ -126,6 +126,21 @@ export class StorageService {
     return data;
   }
 
+  async downloadFile(fileId) {
+    if (!this.isConfigured()) throw new Error('Centralized storage is not configured.');
+    if (!fileId) throw new Error('fileId is required to download a file.');
+    const response = await fetch(`${this.baseUrl}/files/${encodeURIComponent(fileId)}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) throw new Error(`Centralized Storage Download Error: status ${response.status}`);
+    return {
+      buffer: Buffer.from(await response.arrayBuffer()),
+      mimeType: response.headers.get('content-type') || 'application/octet-stream',
+      fileName: response.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/i)?.[1] || 'resume',
+    };
+  }
+
   /**
    * Fetch user storage quota and current usage breakdown
    * @param {string} userId

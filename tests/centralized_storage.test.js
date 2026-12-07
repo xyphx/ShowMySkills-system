@@ -1,17 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import dotenv from 'dotenv';
-
-// Load api/.env configuration
-dotenv.config({ path: path.resolve(process.cwd(), 'api/.env') });
-
 import { StorageService } from '../api/src/services/storageService.js';
 import User from '../api/src/models/User.js';
 import { mediaController } from '../api/src/controllers/mediaController.js';
 
 test('Centralized Storage: Service initialization and configuration checks', () => {
-  const service = new StorageService();
+  const service = new StorageService({
+    productKey: 'xpk_test-key',
+    productSecret: 'xsec_test-secret',
+  });
   assert.equal(service.productId, 'showmyskills');
   assert.ok(service.baseUrl.includes('storage.xyphx.com'));
   
@@ -23,7 +20,10 @@ test('Centralized Storage: Service initialization and configuration checks', () 
 });
 
 test('Centralized Storage: Validation checks on upload parameters', async () => {
-  const service = new StorageService();
+  const service = new StorageService({
+    productKey: 'xpk_test-key',
+    productSecret: 'xsec_test-secret',
+  });
 
   await assert.rejects(
     async () => {

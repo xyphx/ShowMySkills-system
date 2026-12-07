@@ -1,107 +1,170 @@
+
 "use client";
 
-import { BadgeCheck, Pencil, Download } from "lucide-react";
-import Link from "next/link";
+import { useRef } from "react";
+import { BadgeCheck, Pencil, Download, Camera, Upload } from "lucide-react";
 import StudentRoleTag from "@/components/StudentRoleTag";
-import ResumeManager from "@/components/ResumeManager";
 
-/**
- * ProfileHeader — Top card showing user identity, verification status,
- * action buttons, open-to-work status, and primary skill pills.
- */
-export default function ProfileHeader({ data, onResumeUploaded }) {
-  const initials = data.name
-    .split(" ")
-    .map((n) => n[0])
-    .join("")
-    .slice(0, 2);
+export default function ProfileHeader({
+  data,
+  onEdit,
+  onUploadResume,
+  onDownloadResume,
+  downloadingResume = false,
+  onAvatarFile,
+  uploadingAvatar = false,
+  avatarFeedback = "",
+}) {
+  const avatarInput = useRef(null);
+
+  const primarySkills = (data.primarySkills || [])
+    .map((skill) => (typeof skill === "string" ? skill : skill?.name))
+    .filter(Boolean);
 
   return (
-    <section
-      id="profile-header-card"
-      className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 sm:p-8"
-    >
-      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
-        {/* ──── Avatar ──── */}
-        <div className="relative shrink-0">
-          <div className="w-20 h-20 sm:w-[88px] sm:h-[88px] rounded-full bg-gradient-to-br from-gray-200 to-gray-300 flex items-center justify-center text-2xl font-bold text-gray-500 ring-4 ring-white shadow-md overflow-hidden">
-            {data.avatarUrl ? (
-              <img
-                src={data.avatarUrl}
-                alt={data.name}
-                className="w-full h-full object-cover"
-              />
+    <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
+      <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
+        {/* Profile Avatar */}
+        <div className="relative h-24 w-24 shrink-0">
+          {data.profileIcon ? (
+            <img
+              src={data.profileIcon}
+              alt={data.name || "Profile"}
+              className="h-24 w-24 rounded-full object-cover"
+            />
+          ) : (
+            <div className="flex h-24 w-24 items-center justify-center rounded-full bg-gray-100 text-3xl font-semibold text-gray-600">
+              {data.name?.charAt(0)?.toUpperCase() || "U"}
+            </div>
+          )}
+
+          <input
+            ref={avatarInput}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onAvatarFile?.(file);
+              event.target.value = "";
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => avatarInput.current?.click()}
+            disabled={uploadingAvatar}
+            aria-label="Change profile picture"
+            className="absolute bottom-0 right-0 rounded-full bg-blue-600 p-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {uploadingAvatar ? (
+              <span className="text-xs">...</span>
             ) : (
-              <span>{initials}</span>
+              <Camera size={16} />
+            )}
+          </button>
+        </div>
+
+        {/* Profile Information */}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-gray-900">
+              {data.name || "Your Name"}
+            </h1>
+
+            {data.isVerified && (
+              <BadgeCheck
+                size={20}
+                className="text-blue-600"
+                aria-label="Verified"
+              />
             )}
           </div>
-        </div>
 
-        {/* ──── Info + Buttons ──── */}
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            {/* Name row */}
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-xl font-bold text-gray-900 leading-tight">
-                  {data.name}
-                </h2>
-                {data.tag && (
-                  <StudentRoleTag tag={data.tag} size="sm" />
-                )}
-                {data.verified && (
-                  <span className="inline-flex items-center gap-1 bg-[#4B9C93] text-white text-[10px] font-bold uppercase tracking-wider rounded px-2 py-0.5">
-                    <BadgeCheck className="w-3 h-3" />
-                    Verified
-                  </span>
-                )}
-              </div>
+          {data.email && (
+            <p className="mt-1 text-sm text-gray-600">{data.email}</p>
+          )}
 
-              <p className="text-sm text-gray-500 mt-0.5">
-                {data.title} • Student at {data.college}
-              </p>
+          {data.headline && (
+            <p className="mt-2 text-sm text-gray-700">{data.headline}</p>
+          )}
 
-              <p className="text-xs text-gray-400 mt-0.5 flex items-center gap-1">
-                <span className="inline-block w-3 h-3 rounded-full bg-gray-300 text-center leading-3 text-[8px] text-white font-bold">
-                  ●
+          {data.college && (
+            <p className="mt-1 text-sm text-gray-600">
+              🎓 {data.college}
+            </p>
+          )}
+
+          {data.location && (
+            <p className="mt-1 text-sm text-gray-600">
+              📍 {data.location}
+            </p>
+          )}
+
+          {data.openToWorkMessage && (
+            <p className="mt-2 text-sm font-medium text-green-700">
+              {data.openToWorkMessage}
+            </p>
+          )}
+
+          {data.role && (
+            <div className="mt-3">
+              <StudentRoleTag tag={data.role} />
+            </div>
+          )}
+
+          {primarySkills.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {primarySkills.slice(0, 5).map((skill, index) => (
+                <span
+                  key={`${skill}-${index}`}
+                  className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700"
+                >
+                  {skill}
                 </span>
-                {data.location}
-              </p>
-
-              <p className="text-xs text-[#4B9C93] font-medium mt-1">
-                {data.openToWorkMessage}
-              </p>
+              ))}
             </div>
+          )}
 
-            {/* Action Buttons */}
-            <div className="flex items-center gap-2 shrink-0">
-              <Link
-                id="edit-profile-btn"
-                href="/settings"
-                className="px-4 py-2 rounded-lg border border-[#4B9C93] text-[#4B9C93] text-sm font-semibold hover:bg-[#4B9C93]/5 transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                Edit Profile
-              </Link>
-              <ResumeManager
-                resumeUrl={data.resumeUrl}
-                onUploaded={onResumeUploaded}
-              />
-            </div>
-          </div>
+          {avatarFeedback && (
+            <p className="mt-2 text-sm text-gray-600" role="status">
+              {avatarFeedback}
+            </p>
+          )}
         </div>
-      </div>
 
-      {/* ──── Primary Skill Pills ──── */}
-      <div className="flex flex-wrap gap-2 mt-5 pt-4 border-t border-gray-50">
-        {data.primarySkills.map((skill) => (
-          <span
-            key={skill}
-            className="px-3 py-1 rounded-full text-xs font-semibold bg-[#E6F9F5] text-[#4B9C93] border border-[#4B9C93]/15"
+        {/* Action Buttons */}
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
           >
-            {skill}
-          </span>
-        ))}
+            <Pencil size={16} />
+            Edit Profile
+          </button>
+
+          {data.resumeUrl ? (
+            <button
+              type="button"
+              onClick={onDownloadResume}
+              disabled={downloadingResume}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download size={16} />
+              {downloadingResume ? "Downloading..." : "Download Resume"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onUploadResume || onEdit}
+              className="inline-flex items-center gap-2 rounded-lg border border-blue-600 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+            >
+              <Upload size={16} />
+              Upload Resume
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

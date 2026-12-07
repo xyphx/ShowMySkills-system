@@ -52,6 +52,7 @@ const applicationSchema = new mongoose.Schema(
       linkedinUrl: { type: String },
       portfolioUrl: { type: String, default: '' },
       resumeUrl: { type: String, default: '' },
+      resumeFileId: { type: String, default: null },
     },
     basicDetails: {
       name: { type: String, default: '' },

@@ -102,7 +102,7 @@ export default function SettingsPage() {
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarError, setAvatarError] = useState("");
   const [avatarSuccess, setAvatarSuccess] = useState("");
-  const fileInputRef = useRef(null);
+  const avatarInput = useRef(null);
   const [avatarEditorFile, setAvatarEditorFile] = useState(null);
 
   // Security form state
@@ -178,7 +178,7 @@ export default function SettingsPage() {
         bio: user.bio || "",
         github: user.githubUrl || user.github || "",
         linkedin: user.linkedinUrl || user.linkedin || "",
-        profileIcon: user.profileIcon || user.companyProfile?.logo || "",
+        profileIcon: user.profileIcon || user.avatarUrl || user.companyProfile?.logo || "",
         resumeUrl: user.resumeUrl || "",
         // Company fields
         companyName: user.companyProfile?.companyName || user.name || "",
@@ -195,6 +195,7 @@ export default function SettingsPage() {
         collegeLinkedin: user.collegeProfile?.linkedin || "",
         aboutCollege: user.collegeProfile?.aboutCollege || user.bio || "",
       });
+      setProfileIcon(user.profileIcon || user.avatarUrl || "");
 
       setTwoFactor(Boolean(user.twoFactorEnabled));
 
@@ -224,18 +225,18 @@ export default function SettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/svg+xml"];
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
     if (!allowedTypes.includes(file.type)) {
-      setAvatarError("Invalid file format. Only JPEG, PNG, WebP, and SVG images are allowed.");
+      setAvatarError("Invalid file format. Only JPEG, PNG, and WebP images are allowed.");
       setAvatarSuccess("");
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (avatarInput.current) avatarInput.current.value = "";
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
       setAvatarError("File size exceeds 5MB limit.");
       setAvatarSuccess("");
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (avatarInput.current) avatarInput.current.value = "";
       return;
     }
 
@@ -243,15 +244,18 @@ export default function SettingsPage() {
     setAvatarEditorFile(file);
   };
 
+  const handleAvatarUpload = handleAvatarChange;
+  const setProfileIcon = (avatarUrl) => setProfile((prev) => ({ ...prev, profileIcon: avatarUrl }));
+
   const handleAvatarApply = async (file) => {
     setAvatarError("");
     setAvatarUploading(true);
     try {
       const res = await uploadService.uploadAvatar(file);
-      const url = res?.data?.url || res?.url;
-      if (url) {
-        setProfile((prev) => ({ ...prev, profileIcon: url }));
-        syncCachedUser({ profileIcon: url });
+      const avatarUrl = res?.data?.profileIcon || res?.data?.url || res?.url;
+      if (avatarUrl) {
+        setProfileIcon(avatarUrl);
+        syncCachedUser({ profileIcon: avatarUrl });
         setAvatarSuccess("Profile photo updated successfully!");
         setTimeout(() => setAvatarSuccess(""), 3000);
         setAvatarEditorFile(null);
@@ -262,7 +266,7 @@ export default function SettingsPage() {
       setAvatarError(err?.message || "Failed to upload profile photo");
     } finally {
       setAvatarUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (avatarInput.current) avatarInput.current.value = "";
     }
   };
 
@@ -280,7 +284,7 @@ export default function SettingsPage() {
       setAvatarError(err?.message || "Failed to remove photo");
     } finally {
       setAvatarUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (avatarInput.current) avatarInput.current.value = "";
     }
   };
 
@@ -502,18 +506,12 @@ export default function SettingsPage() {
                 >
                   {/* Shared Identity & Photo Uploader Header */}
                   <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-gray-100">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,image/svg+xml"
-                      onChange={handleAvatarChange}
-                      className="hidden"
-                      aria-hidden="true"
-                    />
+                    <input ref={avatarInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatarUpload} className="hidden" aria-hidden="true" />
 
                     <div className="relative shrink-0">
                       <div
-                        onClick={() => !avatarUploading && fileInputRef.current?.click()}
+                        onClick={() => avatarInput.current?.click()}
+                        aria-disabled={avatarUploading}
                         role="button"
                         tabIndex={0}
                         aria-label="Change profile photo"
@@ -521,7 +519,7 @@ export default function SettingsPage() {
                         onKeyDown={(e) => {
                           if ((e.key === "Enter" || e.key === " ") && !avatarUploading) {
                             e.preventDefault();
-                            fileInputRef.current?.click();
+                            avatarInput.current?.click();
                           }
                         }}
                         className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl font-bold overflow-hidden border-2 border-gray-100 shadow-xs relative transition-all ${
@@ -552,7 +550,8 @@ export default function SettingsPage() {
 
                       <button
                         type="button"
-                        onClick={() => !avatarUploading && fileInputRef.current?.click()}
+                        onClick={() => avatarInput.current?.click()}
+                        disabled={avatarUploading}
                         disabled={avatarUploading}
                         className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-white border border-gray-200 shadow-2xs hover:bg-gray-50 text-gray-600 hover:text-gray-900 cursor-pointer disabled:cursor-not-allowed transition-all"
                         title="Change Photo"
