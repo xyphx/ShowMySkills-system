@@ -374,7 +374,7 @@ test('Internship Card: ACCEPT stamp restored, card opens details on click, separ
   assert.ok(cardFile.includes('ACCEPT'), 'Accept stamp must be restored');
   assert.ok(!cardFile.includes('APPLY\n        </motion.div>'), 'Apply stamp must be removed');
   assert.ok(cardFile.includes('onTap={isTopCard ? handleOpenDetails : undefined}'), 'Card must open details on tap/click');
-  assert.ok(cardFile.includes('/student/internships/'), 'Details navigation route must point to student internships detail');
+  assert.ok(cardFile.includes('/internships/details?id='), 'Details navigation must support postings added after a static build');
   assert.ok(cardFile.includes('tabIndex={isTopCard ? 0 : -1}'), 'Card must be keyboard accessible');
   assert.ok(!cardFile.includes('title="View posting details and apply"'), 'Separate Apply button must be removed from footer');
 });
