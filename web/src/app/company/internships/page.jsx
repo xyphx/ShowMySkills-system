@@ -1140,7 +1140,7 @@ export default function CompanyInternshipsPage() {
                       <div className="flex items-center gap-2">
                         {/* View Action */}
                         <Link
-                          href={`/internships/${id}`}
+href={`/internships/details?id=${encodeURIComponent(id)}`}
                           className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200 inline-flex items-center gap-1.5 transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
