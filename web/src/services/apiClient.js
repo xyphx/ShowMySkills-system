@@ -369,9 +369,10 @@ export async function apiFetchWithFallback(
 // ─────────────────────────────────────────────────────────────
 
 export const authService = {
-  login: async (email, password, role) => {
-    const res = await apiRequest("/auth/login", "POST", { email, password, role });
+  login: async (email, password, role, factor = {}) => {
+    const res = await apiRequest("/auth/login", "POST", { email, password, role, ...factor });
     const payload = res?.data;
+    if (payload?.requiresTwoFactor && payload.challengeId) return res;
     const accessToken = payload?.accessToken || payload?.token;
     if (!accessToken) {
       throw new Error(res?.message || "Authentication response did not include an access token.");
@@ -383,6 +384,9 @@ export const authService = {
     storeUserProfile(payload);
     return res;
   },
+
+  updateTwoFactor: (enabled, challengeId, code) =>
+    apiRequest("/auth/two-factor", "POST", { enabled, challengeId, code }),
 
   register: async (userData) => {
     const res = await apiRequest("/auth/register", "POST", userData);

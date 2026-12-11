@@ -87,6 +87,7 @@ const router = Router();
  *         description: Rate limit exceeded (too many login attempts)
  */
 router.post('/login', authRateLimiter, validateLogin, authController.login);
+router.post('/two-factor', authMiddleware, authRateLimiter, authController.updateTwoFactor);
 
 /**
  * @openapi

@@ -11,6 +11,7 @@ import {
   sanitizeUserForClient,
 } from '../utils/roleSettingsPolicy.js';
 import { storageService } from './storageService.js';
+import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from './twoFactorService.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -27,7 +28,7 @@ const AUTHENTICATED_PROFILE_FIELDS = [
   'college course branch graduationYear experienceLevel',
   'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
   'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
-  'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',
+  'companyProfile collegeProfile notificationPreferences privacyPreferences twoFactorEnabled createdAt updatedAt',
 ].join(' ');
 
 const PUBLIC_PROFILE_FIELDS = [
@@ -424,7 +425,7 @@ async function applyPasswordChangeIfRequested(userId, data, existingUser = null)
 }
 
 export const userService = {
-  authenticate: async (email, password, role = null) => {
+  authenticate: async (email, password, role = null, factor = {}) => {
     if (!email || !password) {
       const error = new Error('Email and password are required');
       error.statusCode = 400;
@@ -443,7 +444,8 @@ export const userService = {
 
     let user;
     try {
-      user = await User.findOne({ email: normalizedEmail });
+      const query = User.findOne({ email: normalizedEmail });
+      user = await (typeof query.select === 'function' ? query.select('+twoFactorConfirmedAt') : query);
     } catch (dbErr) {
       if (
         dbErr.name === 'MongoServerSelectionError' ||
@@ -489,6 +491,13 @@ export const userService = {
       }
     }
 
+    if (user.twoFactorEnabled && user.twoFactorConfirmedAt) {
+      if (!factor.challengeId) {
+        return { requiresTwoFactor: true, ...await issueTwoFactorChallenge(user, 'login') };
+      }
+      await verifyTwoFactorChallenge(user, 'login', factor.challengeId, factor.code);
+    }
+
     const tokens = await generateTokenPair(user);
 
     const userObj = user.toObject();
@@ -498,6 +507,7 @@ export const userService = {
     delete userObj.emailVerificationOtpExpires;
     delete userObj.passwordResetOtp;
     delete userObj.passwordResetOtpExpires;
+    delete userObj.twoFactorConfirmedAt;
 
     return {
       id: user._id.toString(),
@@ -950,7 +960,7 @@ export const userService = {
   },
 
   getCurrentUserById: async (userId) => {
-    const user = await User.findById(userId).select(AUTHENTICATED_PROFILE_FIELDS);
+    const user = await User.findById(userId).select(`${AUTHENTICATED_PROFILE_FIELDS} +twoFactorConfirmedAt`);
     if (!user) {
       const error = new Error('User not found');
       error.statusCode = 404;
@@ -958,6 +968,8 @@ export const userService = {
     }
     await synchronizeCompletion(user, true);
     const safeUser = sanitizeUserForClient(user, { includeSessionCount: true });
+    safeUser.twoFactorEnabled = Boolean(user.twoFactorEnabled && user.twoFactorConfirmedAt);
+    delete safeUser.twoFactorConfirmedAt;
     if (typeof safeUser.activeSessionCount !== 'number' && mongoose.connection.readyState === 1 && typeof User.aggregate === 'function') {
       try {
         const [sessionData] = await User.aggregate([
@@ -1042,7 +1054,6 @@ export const userService = {
       'openToWorkMessage',
       'notificationPreferences',
       'privacyPreferences',
-      'twoFactorEnabled',
     ];
 
     const updateData = {};
@@ -1252,10 +1263,6 @@ export const userService = {
     if (data.privacyPreferences && typeof data.privacyPreferences === 'object') {
       for (const [key, value] of Object.entries(data.privacyPreferences)) updateData[`privacyPreferences.${key}`] = Boolean(value);
     }
-    if (data.twoFactorEnabled !== undefined) {
-      updateData.twoFactorEnabled = data.twoFactorEnabled;
-    }
-
     await applyPasswordChangeIfRequested(userId, data, existingUser);
 
     const updatedUser = await User.findByIdAndUpdate(userId, { $set: updateData }, { new: true }).select(

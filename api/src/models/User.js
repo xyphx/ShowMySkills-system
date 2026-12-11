@@ -357,6 +357,10 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    twoFactorConfirmedAt: {
+      type: Date,
+      select: false,
+    },
     refreshTokens: [
       {
         token: { type: String, required: true },

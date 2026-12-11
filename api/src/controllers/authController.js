@@ -1,11 +1,37 @@
 import { userService } from '../services/userService.js';
+import { User } from '../models/User.js';
+import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from '../services/twoFactorService.js';
 
 export const authController = {
   login: async (req, res, next) => {
     try {
-      const { email, password, role } = req.body;
-      const user = await userService.authenticate(email, password, role);
+      const { email, password, role, challengeId, code } = req.body;
+      const user = await userService.authenticate(email, password, role, { challengeId, code });
       res.json({ success: true, data: user });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  updateTwoFactor: async (req, res, next) => {
+    try {
+      const { enabled, challengeId, code } = req.body;
+      if (typeof enabled !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'Choose whether to enable verification.' });
+      }
+      const user = await User.findById(req.user.id).select('email emailVerified twoFactorEnabled +twoFactorConfirmedAt');
+      if (!user?.emailVerified) {
+        return res.status(403).json({ success: false, message: 'Verify your account email first.' });
+      }
+      const purpose = enabled ? 'enable' : 'disable';
+      if (!challengeId) {
+        return res.json({ success: true, data: await issueTwoFactorChallenge(user, purpose) });
+      }
+      await verifyTwoFactorChallenge(user, purpose, challengeId, code);
+      await User.updateOne({ _id: user._id }, {
+        $set: { twoFactorEnabled: enabled, twoFactorConfirmedAt: enabled ? new Date() : null },
+      });
+      return res.json({ success: true, data: { twoFactorEnabled: enabled } });
     } catch (error) {
       next(error);
     }
