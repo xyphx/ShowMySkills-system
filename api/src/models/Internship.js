@@ -11,6 +11,10 @@ const internshipSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    companyLogoFileId: {
+      type: String,
+      default: '',
+    },
     companyLogoText: {
       type: String,
       default: '',
@@ -38,6 +42,10 @@ const internshipSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    posterImageFileId: {
+      type: String,
+      default: null,
+    },
     department: {
       type: String,
       default: '',
@@ -50,8 +58,18 @@ const internshipSchema = new mongoose.Schema(
     },
     compensationType: {
       type: String,
-      enum: ['paid', 'unpaid', 'flexible'],
+      enum: ['paid', 'unpaid', 'skill-based', 'flexible'],
       default: 'paid',
+    },
+    payPeriod: {
+      type: String,
+      enum: ['monthly', 'daily', 'hourly', 'total', null],
+      default: null,
+    },
+    stipendMode: {
+      type: String,
+      enum: ['fixed', 'range'],
+      default: 'range',
     },
     stipend: {
       type: String,
@@ -124,6 +142,25 @@ const internshipSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
+    },
+    applicationQuestions: [
+      {
+        _id: false,
+        id: { type: String, required: true },
+        prompt: { type: String, required: true, trim: true },
+        type: {
+          type: String,
+          enum: ['short_text', 'long_text', 'yes_no', 'multiple_choice'],
+          required: true,
+        },
+        required: { type: Boolean, default: false },
+        options: { type: [String], default: [] },
+        order: { type: Number, default: 0 },
+      },
+    ],
+    usesCompanyDefaultQuestions: {
+      type: Boolean,
+      default: true,
     },
     applicantsCount: {
       type: Number,

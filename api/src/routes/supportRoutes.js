@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { supportController } from '../controllers/supportController.js';
 import { submissionRateLimiter } from '../middleware/security.js';
+import { authMiddleware } from '../middleware/authMiddleware.js';
 
 const router = Router();
 
@@ -89,5 +90,17 @@ router.post('/tickets', submissionRateLimiter, supportController.submitTicket);
  *                       category: { type: string, example: 'Verification' }
  */
 router.get('/faqs', supportController.getFaqs);
+
+/**
+ * @openapi
+ * /api/support/my-tickets:
+ *   get:
+ *     summary: Retrieve support tickets opened by the authenticated user
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Support & FAQ
+ */
+router.get('/my-tickets', authMiddleware, supportController.getMyTickets);
 
 export default router;

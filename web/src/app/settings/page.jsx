@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   User,
@@ -10,68 +10,108 @@ import {
   Globe,
   Save,
   CheckCircle2,
+  AlertCircle,
   Building2,
   GraduationCap,
-  Mail,
-  Phone,
+  ShieldCheck,
   Camera,
   Eye,
   EyeOff,
+  Loader2,
+  Trash2,
+  LogOut,
+  MonitorSmartphone,
+  ExternalLink,
 } from "lucide-react";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
-import { authService, apiRequest } from "@/services/apiClient";
+import ProfileImageEditor from "@/components/ProfileImageEditor";
+import ResumeManager from "@/components/ResumeManager";
+import { authService, apiRequest, uploadService } from "@/services/apiClient";
+import { getUserRole, useAuth } from "@/hooks/useAuth";
+import {
+  getSettingsConfigForRole,
+  buildProfileUpdatePayload,
+  buildNotificationUpdatePayload,
+} from "@/features/settings/roleSettingsConfig.mjs";
 
-const tabs = [
-  { id: "profile", label: "Profile Info", icon: User },
-  { id: "security", label: "Account & Security", icon: Shield },
-  { id: "notifications", label: "Notifications", icon: Bell },
-  { id: "privacy", label: "Privacy", icon: Globe },
-];
+const TAB_ICONS = {
+  profile: User,
+  security: Shield,
+  notifications: Bell,
+  privacy: Globe,
+};
+
+function syncCachedUser(updatedUser) {
+  if (!updatedUser || typeof window === "undefined") return;
+  try {
+    const rawUser = localStorage.getItem("user");
+    const parsed = rawUser ? JSON.parse(rawUser) : {};
+    const merged = { ...parsed, ...updatedUser };
+    if (parsed.companyProfile || updatedUser.companyProfile) {
+      merged.companyProfile = {
+        ...(parsed.companyProfile || {}),
+        ...(updatedUser.companyProfile || {}),
+      };
+    }
+    delete merged.password;
+    delete merged.refreshTokens;
+    delete merged.emailVerificationOtp;
+    delete merged.passwordResetOtp;
+    localStorage.setItem("user", JSON.stringify(merged));
+    window.dispatchEvent(new Event("storage"));
+    window.dispatchEvent(new CustomEvent("user-updated", { detail: merged }));
+  } catch {}
+}
 
 export default function SettingsPage() {
+  const { user: authUser, authResolved } = useAuth();
   const [activeTab, setActiveTab] = useState("profile");
-  const [saved, setSaved] = useState(false);
+  const [feedback, setFeedback] = useState(null); // { type: "success" | "error", text: string }
+  const [saving, setSaving] = useState(false);
 
-  // Profile Form state
+  const [role, setRole] = useState(null);
+  const [activeSessionCount, setActiveSessionCount] = useState(null);
+  const [revokingSessions, setRevokingSessions] = useState(false);
+
+  // Unified form state across roles (only role-relevant fields are rendered & sent)
   const [profile, setProfile] = useState({
     name: "",
+    email: "",
     headline: "",
     college: "",
     department: "",
     gradYear: "",
-    email: "",
     phone: "",
+    location: "",
     bio: "",
     github: "",
     linkedin: "",
+    profileIcon: "",
+    resumeUrl: "",
+    // Company fields
+    companyName: "",
+    tagline: "",
+    industryType: "",
+    companySize: "",
+    website: "",
+    companyLinkedin: "",
+    aboutCompany: "",
+    // College fields
+    collegeName: "",
+    collegeType: "",
+    collegeWebsite: "",
+    collegeLinkedin: "",
+    aboutCollege: "",
   });
 
-  useEffect(() => {
-    let isMounted = true;
-    authService.getCurrentUser().then((user) => {
-      if (isMounted && user) {
-        setProfile((prev) => ({
-          ...prev,
-          name: user.name || "",
-          email: user.email || "",
-          college: user.college || user.collegeProfile?.collegeName || "",
-          department: user.branch || user.course || "",
-          gradYear: user.graduationYear ? user.graduationYear.toString() : "",
-          headline: user.headline || "",
-          phone: user.phone || "",
-          bio: user.bio || "",
-          github: user.github || "",
-          linkedin: user.linkedin || "",
-        }));
-      }
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarError, setAvatarError] = useState("");
+  const [avatarSuccess, setAvatarSuccess] = useState("");
+  const avatarInput = useRef(null);
+  const [avatarEditorFile, setAvatarEditorFile] = useState(null);
 
-  // Security Form state
+  // Security form state
   const [passwords, setPasswords] = useState({
     current: "",
     newPass: "",
@@ -88,23 +128,356 @@ export default function SettingsPage() {
     recruiterMessages: true,
     weeklyInternshipsDigest: true,
     marketingEmails: false,
+    securityAlerts: true,
+    adminAccessRequests: true,
+    verificationReviews: true,
+    supportTickets: true,
   });
 
-  // Privacy toggles
+  // Student privacy toggles
   const [privacy, setPrivacy] = useState({
     publicProfile: true,
     showScoresToRecruiters: true,
     allowDirectMessages: true,
   });
 
-  const handleSave = async (e) => {
-    e.preventDefault();
-    setSaved(true);
-    try {
-      await apiRequest("/auth/me", "PUT", profile);
-    } catch {}
-    setTimeout(() => setSaved(false), 3000);
+  const showBanner = (text, type = "success") => {
+    setFeedback({ text, type });
+    setTimeout(() => {
+      setFeedback((current) => (current?.text === text ? null : current));
+    }, 4500);
   };
+
+  const getInitials = (name) => {
+    if (!name || !name.trim()) return "U";
+    const parts = name.trim().split(/\s+/);
+    if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
+    return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+  };
+
+  useEffect(() => {
+    const resolvedFromHook = getUserRole(authUser);
+    if (resolvedFromHook && !role) {
+      setRole(resolvedFromHook);
+    }
+  }, [authUser, role]);
+
+  useEffect(() => {
+    let isMounted = true;
+    authService.getCurrentUser().then((user) => {
+      if (!isMounted || !user) return;
+      const detectedRole = getUserRole(user) || "student";
+      setRole(detectedRole);
+      if (typeof user.activeSessionCount === "number") {
+        setActiveSessionCount(user.activeSessionCount);
+      }
+
+      setProfile({
+        name: user.name || "",
+        email: user.email || "",
+        college: user.college || user.collegeProfile?.collegeName || "",
+        department: user.branch || user.course || "",
+        gradYear: user.graduationYear ? user.graduationYear.toString() : "",
+        headline: user.headline || "",
+        phone: user.phone || "",
+        location: user.location || "",
+        bio: user.bio || "",
+        github: user.githubUrl || user.github || "",
+        linkedin: user.linkedinUrl || user.linkedin || "",
+        profileIcon: user.profileIcon || user.avatarUrl || user.companyProfile?.logo || "",
+        resumeUrl: user.resumeUrl || "",
+        // Company fields
+        companyName: user.companyProfile?.companyName || user.name || "",
+        tagline: user.companyProfile?.tagline || user.headline || "",
+        industryType: user.companyProfile?.industryType || "",
+        companySize: user.companyProfile?.companySize || "",
+        website: user.companyProfile?.website || "",
+        companyLinkedin: user.companyProfile?.linkedin || "",
+        aboutCompany: user.companyProfile?.aboutCompany || user.bio || "",
+        // College fields
+        collegeName: user.collegeProfile?.collegeName || user.name || "",
+        collegeType: user.collegeProfile?.collegeType || "",
+        collegeWebsite: user.collegeProfile?.website || "",
+        collegeLinkedin: user.collegeProfile?.linkedin || "",
+        aboutCollege: user.collegeProfile?.aboutCollege || user.bio || "",
+      });
+      setProfileIcon(user.profileIcon || user.avatarUrl || "");
+
+      setTwoFactor(Boolean(user.twoFactorEnabled));
+
+      if (user.notificationPreferences) {
+        setNotifs((prev) => ({ ...prev, ...user.notificationPreferences }));
+      }
+      if (user.privacyPreferences) {
+        setPrivacy((prev) => ({ ...prev, ...user.privacyPreferences }));
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const effectiveRole = role || getUserRole(authUser) || (authResolved ? "student" : null);
+  const roleConfig = getSettingsConfigForRole(effectiveRole || "student");
+
+  // Ensure activeTab is valid whenever role changes
+  useEffect(() => {
+    if (effectiveRole && !roleConfig.visibleTabs.includes(activeTab)) {
+      setActiveTab("profile");
+    }
+  }, [effectiveRole, activeTab, roleConfig.visibleTabs]);
+
+  const handleAvatarChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+    if (!allowedTypes.includes(file.type)) {
+      setAvatarError("Invalid file format. Only JPEG, PNG, and WebP images are allowed.");
+      setAvatarSuccess("");
+      if (avatarInput.current) avatarInput.current.value = "";
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setAvatarError("File size exceeds 5MB limit.");
+      setAvatarSuccess("");
+      if (avatarInput.current) avatarInput.current.value = "";
+      return;
+    }
+
+    setAvatarSuccess("");
+    setAvatarEditorFile(file);
+  };
+
+  const handleAvatarUpload = handleAvatarChange;
+  const setProfileIcon = (avatarUrl) => setProfile((prev) => ({ ...prev, profileIcon: avatarUrl }));
+
+  const handleAvatarApply = async (file) => {
+    setAvatarError("");
+    setAvatarUploading(true);
+    try {
+      const isCompany = effectiveRole === "company";
+      const res = isCompany
+        ? await uploadService.uploadCompanyLogo(file)
+        : await uploadService.uploadAvatar(file);
+      const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || null;
+      if (url) {
+        setProfile((prev) => ({ ...prev, profileIcon: url }));
+        syncCachedUser(
+          isCompany
+            ? {
+                profileIcon: url,
+                ...(fileId ? { profileIconFileId: fileId } : {}),
+                companyProfile: {
+                  logo: url,
+                  ...(fileId ? { logoFileId: fileId } : {}),
+                },
+              }
+            : {
+                profileIcon: url,
+                ...(fileId ? { profileIconFileId: fileId } : {}),
+              }
+        );
+        setAvatarSuccess(
+          isCompany ? "Company logo updated successfully!" : "Profile photo updated successfully!"
+        );
+        setTimeout(() => setAvatarSuccess(""), 3000);
+        setAvatarEditorFile(null);
+      } else {
+        throw new Error("Upload did not return a valid URL");
+      }
+    } catch (err) {
+      const message = err?.message || "Failed to upload profile photo";
+      setAvatarError(message);
+      throw new Error(message);
+    } finally {
+      setAvatarUploading(false);
+      if (avatarInput.current) avatarInput.current.value = "";
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarError("");
+    setAvatarSuccess("");
+    setAvatarUploading(true);
+    try {
+      const isCompany = effectiveRole === "company";
+      await apiRequest(isCompany ? "/upload/logo" : "/upload/avatar", "DELETE");
+      setProfile((prev) => ({ ...prev, profileIcon: "" }));
+      syncCachedUser(
+        isCompany
+          ? {
+              profileIcon: null,
+              profileIconFileId: null,
+              companyProfile: {
+                logo: "",
+                logoFileId: null,
+              },
+            }
+          : {
+              profileIcon: null,
+              profileIconFileId: null,
+            }
+      );
+      setAvatarSuccess(isCompany ? "Company logo removed." : "Profile photo removed.");
+      setTimeout(() => setAvatarSuccess(""), 3000);
+    } catch (err) {
+      setAvatarError(err?.message || "Failed to remove photo");
+    } finally {
+      setAvatarUploading(false);
+      if (avatarInput.current) avatarInput.current.value = "";
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    if (!effectiveRole) return;
+
+    const payload = buildProfileUpdatePayload(effectiveRole, profile);
+    if (!payload.name || !String(payload.name).trim()) {
+      showBanner("Display name cannot be empty.", "error");
+      return;
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest("/auth/me", "PUT", payload);
+      syncCachedUser(res?.data || payload);
+      showBanner("Profile settings updated successfully!", "success");
+    } catch (err) {
+      showBanner(err?.message || "Failed to update profile settings.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveSecurity = async (e) => {
+    e.preventDefault();
+    const hasPasswordInput = Boolean(
+      passwords.current || passwords.newPass || passwords.confirmPass
+    );
+
+    if (hasPasswordInput) {
+      if (!passwords.current || !passwords.newPass || !passwords.confirmPass) {
+        showBanner("Please complete all password fields to change your password.", "error");
+        return;
+      }
+      if (passwords.newPass.length < 6) {
+        showBanner("New password must be at least 6 characters long.", "error");
+        return;
+      }
+      if (passwords.newPass !== passwords.confirmPass) {
+        showBanner("New password and confirmation do not match.", "error");
+        return;
+      }
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const payload = {
+        twoFactorEnabled: twoFactor,
+        ...(hasPasswordInput
+          ? {
+              currentPassword: passwords.current,
+              newPassword: passwords.newPass,
+              confirmPassword: passwords.confirmPass,
+            }
+          : {}),
+      };
+      const res = await authService.updateSettings(payload);
+      syncCachedUser(res?.data || { twoFactorEnabled: twoFactor });
+      if (hasPasswordInput) {
+        setPasswords({ current: "", newPass: "", confirmPass: "" });
+      }
+      showBanner(
+        hasPasswordInput
+          ? "Password and security settings updated successfully!"
+          : "Security settings updated successfully!",
+        "success"
+      );
+    } catch (err) {
+      showBanner(err?.message || "Failed to update security settings.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    setRevokingSessions(true);
+    setFeedback(null);
+    try {
+      const res = await authService.revokeOtherSessions();
+      if (typeof res?.data?.activeSessionCount === "number") {
+        setActiveSessionCount(res.data.activeSessionCount);
+      } else {
+        setActiveSessionCount(1);
+      }
+      showBanner(
+        res?.message || "All other active sessions have been signed out.",
+        "success"
+      );
+    } catch (err) {
+      showBanner(err?.message || "Failed to revoke other active sessions.", "error");
+    } finally {
+      setRevokingSessions(false);
+    }
+  };
+
+  const handleSignOutThisDevice = async () => {
+    await authService.logout();
+    if (typeof window !== "undefined") {
+      window.location.href = "/login";
+    }
+  };
+
+  const handleSaveNotifications = async (e) => {
+    e.preventDefault();
+    if (!effectiveRole) return;
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const payload = buildNotificationUpdatePayload(effectiveRole, notifs);
+      const res = await authService.updateSettings(payload);
+      syncCachedUser(res?.data || payload);
+      showBanner("Notification preferences saved successfully!", "success");
+    } catch (err) {
+      showBanner(err?.message || "Failed to save notification preferences.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSavePrivacy = async (e) => {
+    e.preventDefault();
+    if (effectiveRole !== "student") return;
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const payload = { privacyPreferences: privacy };
+      const res = await authService.updateSettings(payload);
+      syncCachedUser(res?.data || payload);
+      showBanner("Privacy preferences saved successfully!", "success");
+    } catch (err) {
+      showBanner(err?.message || "Failed to save privacy preferences.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const displayName =
+    effectiveRole === "company"
+      ? profile.companyName || profile.name || "Company Account"
+      : effectiveRole === "college"
+      ? profile.collegeName || profile.name || "Institution Account"
+      : effectiveRole === "admin"
+      ? profile.name || "Administrator"
+      : profile.name || "Student Profile";
 
   return (
     <div className="min-h-screen bg-[#F7F9F9] flex">
@@ -113,389 +486,964 @@ export default function SettingsPage() {
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col min-h-screen relative">
         <DashboardHeader
           title="Account Settings"
-          subtitle="Manage your student profile preferences, security, and notification alerts"
+          subtitle={effectiveRole ? roleConfig.headerSubtitle : null}
         />
 
         <main className="flex-1 p-4 sm:p-8 max-w-5xl mx-auto w-full">
-          {/* Settings Tabs Bar */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-6 border-b border-gray-200">
-            {tabs.map(({ id, label, icon: Icon }) => {
-              const active = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => setActiveTab(id)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold shrink-0 transition-all cursor-pointer ${
-                    active
-                      ? "bg-[#4B9C93] text-white shadow-xs"
-                      : "text-gray-600 hover:text-gray-900 hover:bg-gray-100"
+          {!effectiveRole ? (
+            <div className="bg-white rounded-3xl p-8 border border-gray-100 shadow-xs flex items-center justify-center gap-3 text-sm font-semibold text-gray-500">
+              <Loader2 className="w-5 h-5 animate-spin text-[#4B9C93]" />
+              <span>Loading account settings...</span>
+            </div>
+          ) : (
+            <>
+              {/* Role-Aware Settings Tabs Bar */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-6 border-b border-gray-200">
+                {roleConfig.tabs.map(({ id, label }) => {
+                  const Icon = TAB_ICONS[id] || User;
+                  const active = activeTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(id);
+                        setFeedback(null);
+                      }}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold shrink-0 transition-all cursor-pointer ${
+                        active
+                          ? "bg-[#4B9C93] text-white shadow-xs"
+                          : "text-gray-600 hover:text-gray-900 hover:bg-gray-100"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Feedback Banner */}
+              {feedback && (
+                <div
+                  className={`mb-6 p-4 rounded-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-semibold shadow-xs ${
+                    feedback.type === "error"
+                      ? "bg-red-50 border-red-200 text-red-800"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-800"
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
+                  {feedback.type === "error" ? (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
+                  <span>{feedback.text}</span>
+                </div>
+              )}
 
-          {/* Success Banner */}
-          {saved && (
-            <div className="mb-6 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-2.5 text-xs sm:text-sm font-semibold shadow-xs">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Settings updated successfully!</span>
-            </div>
-          )}
+              {/* Tab 1: Role-Specific Profile Info */}
+              {activeTab === "profile" && (
+                <form
+                  onSubmit={handleSaveProfile}
+                  className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-6"
+                >
+                  {/* Shared Identity & Photo Uploader Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-gray-100">
+                    <input ref={avatarInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatarUpload} className="hidden" aria-hidden="true" />
 
-          {/* Tab 1: Profile Info */}
-          {activeTab === "profile" && (
-            <form onSubmit={handleSave} className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-6">
-              <div className="flex items-center gap-4 pb-6 border-b border-gray-100">
-                <div className="relative">
-                  <div className="w-16 h-16 rounded-full bg-[#4B9C93] text-white flex items-center justify-center text-xl font-bold">
-                    B
+                    <div className="relative shrink-0">
+                      <div
+                        onClick={() => avatarInput.current?.click()}
+                        aria-disabled={avatarUploading}
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Change profile photo"
+                        title={avatarUploading ? "Uploading photo..." : "Click to change photo"}
+                        onKeyDown={(e) => {
+                          if ((e.key === "Enter" || e.key === " ") && !avatarUploading) {
+                            e.preventDefault();
+                            avatarInput.current?.click();
+                          }
+                        }}
+                        className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl font-bold overflow-hidden border-2 border-gray-100 shadow-xs relative transition-all ${
+                          avatarUploading
+                            ? "cursor-wait opacity-80"
+                            : "cursor-pointer hover:ring-2 hover:ring-[#4B9C93]/40"
+                        }`}
+                      >
+                        {profile.profileIcon ? (
+                          <img
+                            src={profile.profileIcon}
+                            alt={displayName}
+                            className="w-full h-full object-cover"
+                            onError={() => setProfile((prev) => ({ ...prev, profileIcon: "" }))}
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-[#4B9C93] text-white flex items-center justify-center">
+                            {getInitials(displayName)}
+                          </div>
+                        )}
+
+                        {avatarUploading && (
+                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center z-10">
+                            <Loader2 className="w-5 h-5 text-white animate-spin" />
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => avatarInput.current?.click()}
+                        disabled={avatarUploading}
+                        disabled={avatarUploading}
+                        className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-white border border-gray-200 shadow-2xs hover:bg-gray-50 text-gray-600 hover:text-gray-900 cursor-pointer disabled:cursor-not-allowed transition-all"
+                        title="Change Photo"
+                        aria-label="Change Photo"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-bold text-gray-900 text-base truncate">
+                          {displayName}
+                        </h3>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#E6F7F3] text-[#3D867E]">
+                          {effectiveRole === "admin" ? (
+                            <ShieldCheck className="w-3 h-3" />
+                          ) : effectiveRole === "company" ? (
+                            <Building2 className="w-3 h-3" />
+                          ) : (
+                            <GraduationCap className="w-3 h-3" />
+                          )}
+                          {roleConfig.profileBadgeLabel}
+                        </span>
+                        {profile.profileIcon && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveAvatar}
+                            disabled={avatarUploading}
+                            className="text-[11px] text-red-500 hover:text-red-700 hover:underline flex items-center gap-1 cursor-pointer transition-colors"
+                            title="Remove custom photo"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove photo</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-xs text-gray-500 truncate mt-0.5">
+                        {effectiveRole === "student"
+                          ? profile.college || "ShowMySkills Member"
+                          : profile.email || roleConfig.profileBadgeLabel}
+                      </p>
+                      <p className="text-[11px] text-gray-400 mt-0.5">
+                        JPEG, PNG, WebP or SVG under 5MB
+                      </p>
+
+                      {avatarError && (
+                        <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-medium">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{avatarError}</span>
+                        </p>
+                      )}
+                      {avatarSuccess && (
+                        <p className="text-xs text-emerald-600 mt-1 flex items-center gap-1 font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{avatarSuccess}</span>
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-white border border-gray-200 shadow-2xs hover:bg-gray-50 text-gray-600 cursor-pointer"
-                    title="Change Photo"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div>
-                  <h3 className="font-bold text-gray-900 text-base">{profile.name}</h3>
-                  <p className="text-xs text-gray-400">{profile.college}</p>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    type="text"
-                    value={profile.name}
-                    onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Professional Headline
-                  </label>
-                  <input
-                    type="text"
-                    value={profile.headline}
-                    onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    College / University
-                  </label>
-                  <input
-                    type="text"
-                    value={profile.college}
-                    onChange={(e) => setProfile({ ...profile, college: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Department & Degree
-                  </label>
-                  <input
-                    type="text"
-                    value={profile.department}
-                    onChange={(e) => setProfile({ ...profile, department: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={profile.email}
-                    onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Phone Number
-                  </label>
-                  <input
-                    type="tel"
-                    value={profile.phone}
-                    onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-              </div>
+                  {/* ADMIN PROFILE FIELDS */}
+                  {effectiveRole === "admin" && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label
+                          htmlFor="admin-display-name"
+                          className="block text-xs font-semibold text-gray-700 mb-1"
+                        >
+                          Display Name
+                        </label>
+                        <input
+                          id="admin-display-name"
+                          type="text"
+                          required
+                          value={profile.name}
+                          onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                      </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Bio & Career Statement
-                </label>
-                <textarea
-                  rows={3}
-                  value={profile.bio}
-                  onChange={(e) => setProfile({ ...profile, bio: e.target.value })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                      <div>
+                        <label
+                          htmlFor="admin-email-readonly"
+                          className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1"
+                        >
+                          <span>Email Address</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md">
+                            <Lock className="w-2.5 h-2.5" />
+                            Read-only
+                          </span>
+                        </label>
+                        <input
+                          id="admin-email-readonly"
+                          type="email"
+                          value={profile.email}
+                          readOnly
+                          disabled
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs sm:text-sm text-gray-500 cursor-not-allowed"
+                        />
+                        <p className="text-[11px] text-gray-400 mt-1">
+                          Administrator email is governed centrally and cannot be edited directly.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* COMPANY PROFILE FIELDS */}
+                  {effectiveRole === "company" && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Company Name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={profile.companyName}
+                            onChange={(e) =>
+                              setProfile({ ...profile, companyName: e.target.value, name: e.target.value })
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Tagline
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.tagline}
+                            onChange={(e) => setProfile({ ...profile, tagline: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
+                            <span>Work Email</span>
+                            <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md">
+                              Read-only
+                            </span>
+                          </label>
+                          <input
+                            type="email"
+                            value={profile.email}
+                            readOnly
+                            disabled
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs sm:text-sm text-gray-500 cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Contact Phone
+                          </label>
+                          <input
+                            type="tel"
+                            value={profile.phone}
+                            onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Industry Type
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.industryType}
+                            onChange={(e) => setProfile({ ...profile, industryType: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Company Size
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 51–200"
+                            value={profile.companySize}
+                            onChange={(e) => setProfile({ ...profile, companySize: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Headquarters / Location
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.location}
+                            onChange={(e) => setProfile({ ...profile, location: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Website URL
+                          </label>
+                          <input
+                            type="url"
+                            value={profile.website}
+                            onChange={(e) => setProfile({ ...profile, website: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          Company LinkedIn URL
+                        </label>
+                        <input
+                          type="url"
+                          value={profile.companyLinkedin}
+                          onChange={(e) =>
+                            setProfile({ ...profile, companyLinkedin: e.target.value })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          About Company
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={profile.aboutCompany}
+                          onChange={(e) => setProfile({ ...profile, aboutCompany: e.target.value })}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                      </div>
+
+                      <div className="pt-1">
+                        <Link
+                          href="/company/profile"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B9C93] hover:underline"
+                        >
+                          <span>Manage public company showcase</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
+                    </>
+                  )}
+
+                  {/* COLLEGE PROFILE FIELDS */}
+                  {effectiveRole === "college" && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Institution Name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={profile.collegeName}
+                            onChange={(e) =>
+                              setProfile({ ...profile, collegeName: e.target.value, name: e.target.value })
+                            }
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Placement Office / Role Title
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.headline}
+                            onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
+                            <span>Official Email</span>
+                            <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md">
+                              Read-only
+                            </span>
+                          </label>
+                          <input
+                            type="email"
+                            value={profile.email}
+                            readOnly
+                            disabled
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs sm:text-sm text-gray-500 cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Contact Phone
+                          </label>
+                          <input
+                            type="tel"
+                            value={profile.phone}
+                            onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Institution Type
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Autonomous / University"
+                            value={profile.collegeType}
+                            onChange={(e) => setProfile({ ...profile, collegeType: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Campus Location
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.location}
+                            onChange={(e) => setProfile({ ...profile, location: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Official Website URL
+                          </label>
+                          <input
+                            type="url"
+                            value={profile.collegeWebsite}
+                            onChange={(e) => setProfile({ ...profile, collegeWebsite: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Institution LinkedIn URL
+                          </label>
+                          <input
+                            type="url"
+                            value={profile.collegeLinkedin}
+                            onChange={(e) => setProfile({ ...profile, collegeLinkedin: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          About Institution
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={profile.aboutCollege}
+                          onChange={(e) => setProfile({ ...profile, aboutCollege: e.target.value })}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                      </div>
+
+                      <div className="pt-1">
+                        <Link
+                          href="/college/profile"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B9C93] hover:underline"
+                        >
+                          <span>View institution showcase</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
+                    </>
+                  )}
+              <div className="pt-4 border-t border-gray-100 space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900">Resume</h3>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Upload a PDF file up to 5 MB.
+                  </p>
+                </div>
+                <ResumeManager
+                  resumeUrl={profile.resumeUrl}
+                  onUploaded={(resumeUrl) =>
+                    setProfile((current) => ({ ...current, resumeUrl }))
+                  }
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    GitHub URL
-                  </label>
-                  <input
-                    type="url"
-                    value={profile.github}
-                    onChange={(e) => setProfile({ ...profile, github: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    LinkedIn URL
-                  </label>
-                  <input
-                    type="url"
-                    value={profile.linkedin}
-                    onChange={(e) => setProfile({ ...profile, linkedin: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                  />
-                </div>
-              </div>
+                  {/* STUDENT PROFILE FIELDS */}
+                  {effectiveRole === "student" && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Full Name
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.name}
+                            onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Professional Headline
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.headline}
+                            onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            College / University
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.college}
+                            onChange={(e) => setProfile({ ...profile, college: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Department & Degree
+                          </label>
+                          <input
+                            type="text"
+                            value={profile.department}
+                            onChange={(e) => setProfile({ ...profile, department: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
+                            <span>Email Address</span>
+                            <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-md">
+                              Read-only
+                            </span>
+                          </label>
+                          <input
+                            type="email"
+                            value={profile.email}
+                            readOnly
+                            disabled
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs sm:text-sm text-gray-500 cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Phone Number
+                          </label>
+                          <input
+                            type="tel"
+                            value={profile.phone}
+                            onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                      </div>
 
-              <div className="pt-4 border-t border-gray-100 flex justify-end">
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          Bio & Career Statement
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={profile.bio}
+                          onChange={(e) => setProfile({ ...profile, bio: e.target.value })}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                      </div>
+
+                      <div className="pt-4 border-t border-gray-100 space-y-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-gray-900">Resume</h3>
+                          <p className="text-xs text-gray-500 mt-1">
+                            Upload a PDF, DOC, or DOCX file up to 10 MB.
+                          </p>
+                        </div>
+                        <ResumeManager
+                          resumeUrl={profile.resumeUrl}
+                          onUploaded={(resumeUrl) =>
+                            setProfile((current) => ({ ...current, resumeUrl }))
+                          }
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            GitHub URL
+                          </label>
+                          <input
+                            type="url"
+                            value={profile.github}
+                            onChange={(e) => setProfile({ ...profile, github: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            LinkedIn URL
+                          </label>
+                          <input
+                            type="url"
+                            value={profile.linkedin}
+                            onChange={(e) => setProfile({ ...profile, linkedin: e.target.value })}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="pt-4 border-t border-gray-100 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] disabled:opacity-60 text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      {saving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>{saving ? "Saving..." : "Save Profile"}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {avatarEditorFile && (
+                <ProfileImageEditor
+                  file={avatarEditorFile}
+                  onCancel={() => setAvatarEditorFile(null)}
+                  onApply={handleAvatarApply}
+                />
+              )}
+
+              {/* Tab 2: Account & Security (Role-Aware Copy + Password + 2FA + Active Sessions) */}
+              {activeTab === "security" && (
+                <form
+                  onSubmit={handleSaveSecurity}
+                  className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-6"
                 >
-                  <Save className="w-4 h-4" />
-                  <span>Save Profile</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Tab 2: Account & Security */}
-          {activeTab === "security" && (
-            <form onSubmit={handleSave} className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-6">
-              <div>
-                <h3 className="font-bold text-gray-900 text-base mb-1">Password Management</h3>
-                <p className="text-xs text-gray-500 mb-4">Update your password to keep your student account secure</p>
-                <div className="space-y-3 max-w-md">
                   <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                      Current Password
-                    </label>
-                    <div className="relative flex items-center">
-                      <input
-                        type={showCurrentPassword ? "text" : "password"}
-                        placeholder="••••••••"
-                        value={passwords.current}
-                        onChange={(e) => setPasswords({ ...passwords, current: e.target.value })}
-                        className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
-                      />
+                    <h3 className="font-bold text-gray-900 text-base mb-1">Password Management</h3>
+                    <p className="text-xs text-gray-500 mb-4">{roleConfig.securitySubtitle}</p>
+                    <div className="space-y-3 max-w-md">
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          Current Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showCurrentPassword ? "text" : "password"}
+                            placeholder="••••••••"
+                            value={passwords.current}
+                            onChange={(e) =>
+                              setPasswords({ ...passwords, current: e.target.value })
+                            }
+                            className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                            aria-label={showCurrentPassword ? "Hide password" : "Show password"}
+                            title={showCurrentPassword ? "Hide password" : "Show password"}
+                            className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
+                          >
+                            {showCurrentPassword ? (
+                              <EyeOff className="w-4 h-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          New Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showNewPassword ? "text" : "password"}
+                            placeholder="••••••••"
+                            value={passwords.newPass}
+                            onChange={(e) =>
+                              setPasswords({ ...passwords, newPass: e.target.value })
+                            }
+                            className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword(!showNewPassword)}
+                            aria-label={showNewPassword ? "Hide password" : "Show password"}
+                            title={showNewPassword ? "Hide password" : "Show password"}
+                            className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
+                          >
+                            {showNewPassword ? (
+                              <EyeOff className="w-4 h-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          Confirm New Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showConfirmPassword ? "text" : "password"}
+                            placeholder="••••••••"
+                            value={passwords.confirmPass}
+                            onChange={(e) =>
+                              setPasswords({ ...passwords, confirmPass: e.target.value })
+                            }
+                            className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                            aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+                            title={showConfirmPassword ? "Hide password" : "Show password"}
+                            className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
+                          >
+                            {showConfirmPassword ? (
+                              <EyeOff className="w-4 h-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Two-Factor Authentication */}
+                  <div className="pt-6 border-t border-gray-100">
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <h4 className="font-bold text-sm text-gray-900">
+                          Two-Factor Authentication (2FA)
+                        </h4>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          Require an authentication code when signing in
+                        </p>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                        aria-label={showCurrentPassword ? "Hide password" : "Show password"}
-                        title={showCurrentPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
+                        aria-pressed={twoFactor}
+                        aria-label="Toggle Two-Factor Authentication"
+                        onClick={() => setTwoFactor((prev) => !prev)}
+                        className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 shrink-0 ${
+                          twoFactor ? "bg-[#4B9C93]" : "bg-gray-300"
+                        }`}
                       >
-                        {showCurrentPassword ? (
-                          <EyeOff className="w-4 h-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="w-4 h-4" aria-hidden="true" />
-                        )}
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            twoFactor ? "translate-x-6" : "translate-x-0"
+                          }`}
+                        />
                       </button>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                      New Password
-                    </label>
-                    <div className="relative flex items-center">
-                      <input
-                        type={showNewPassword ? "text" : "password"}
-                        placeholder="••••••••"
-                        value={passwords.newPass}
-                        onChange={(e) => setPasswords({ ...passwords, newPass: e.target.value })}
-                        className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewPassword(!showNewPassword)}
-                        aria-label={showNewPassword ? "Hide password" : "Show password"}
-                        title={showNewPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
-                      >
-                        {showNewPassword ? (
-                          <EyeOff className="w-4 h-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="w-4 h-4" aria-hidden="true" />
-                        )}
-                      </button>
+
+                  {/* Active Sessions Management */}
+                  <div className="pt-6 border-t border-gray-100">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#E6F7F3] text-[#4B9C93] flex items-center justify-center shrink-0">
+                          <MonitorSmartphone className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-sm text-gray-900">Active Sessions</h4>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            {activeSessionCount !== null
+                              ? `${activeSessionCount} active refresh ${
+                                  activeSessionCount === 1 ? "session" : "sessions"
+                                } on your account.`
+                              : "Manage signed-in sessions across devices."}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleRevokeOtherSessions}
+                          disabled={revokingSessions}
+                          className="px-3.5 py-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {revokingSessions ? "Revoking..." : "Sign Out Other Sessions"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSignOutThisDevice}
+                          className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sign Out This Device</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                      Confirm New Password
-                    </label>
-                    <div className="relative flex items-center">
-                      <input
-                        type={showConfirmPassword ? "text" : "password"}
-                        placeholder="••••••••"
-                        value={passwords.confirmPass}
-                        onChange={(e) => setPasswords({ ...passwords, confirmPass: e.target.value })}
-                        className="w-full px-3.5 pr-10 py-2 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
-                      />
+
+                  <div className="pt-4 border-t border-gray-100 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] disabled:opacity-60 text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      {saving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>{saving ? "Saving..." : "Save Security Settings"}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Tab 3: Role-Scoped Notifications */}
+              {activeTab === "notifications" && (
+                <form
+                  onSubmit={handleSaveNotifications}
+                  className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-5"
+                >
+                  <h3 className="font-bold text-gray-900 text-base mb-2">
+                    Notification Preferences
+                  </h3>
+
+                  {roleConfig.notificationOptions.map(({ key, title, desc }) => (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-4 py-3 border-b border-gray-50"
+                    >
+                      <div>
+                        <div className="font-bold text-xs sm:text-sm text-gray-800">{title}</div>
+                        <div className="text-xs text-gray-500">{desc}</div>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        aria-label={showConfirmPassword ? "Hide password" : "Show password"}
-                        title={showConfirmPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 p-1 rounded-md text-gray-400 hover:text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#4B9C93] transition-colors cursor-pointer"
+                        aria-pressed={Boolean(notifs[key])}
+                        aria-label={`Toggle ${title}`}
+                        onClick={() => setNotifs({ ...notifs, [key]: !notifs[key] })}
+                        className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 shrink-0 ${
+                          notifs[key] ? "bg-[#4B9C93]" : "bg-gray-300"
+                        }`}
                       >
-                        {showConfirmPassword ? (
-                          <EyeOff className="w-4 h-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="w-4 h-4" aria-hidden="true" />
-                        )}
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            notifs[key] ? "translate-x-6" : "translate-x-0"
+                          }`}
+                        />
                       </button>
                     </div>
-                  </div>
-                </div>
-              </div>
+                  ))}
 
-              <div className="pt-6 border-t border-gray-100">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="font-bold text-sm text-gray-900">Two-Factor Authentication (2FA)</h4>
-                    <p className="text-xs text-gray-500 mt-0.5">Require an authentication code when signing in</p>
+                  <div className="pt-4 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] disabled:opacity-60 text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      {saving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>{saving ? "Saving..." : "Save Preferences"}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setTwoFactor((prev) => !prev)}
-                    className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 ${
-                      twoFactor ? "bg-[#4B9C93]" : "bg-gray-300"
-                    }`}
-                  >
-                    <div
-                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                        twoFactor ? "translate-x-6" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
+                </form>
+              )}
 
-              <div className="pt-4 border-t border-gray-100 flex justify-end">
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+              {/* Tab 4: Privacy (Student Only) */}
+              {activeTab === "privacy" && effectiveRole === "student" && (
+                <form
+                  onSubmit={handleSavePrivacy}
+                  className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-5"
                 >
-                  <Save className="w-4 h-4" />
-                  <span>Update Password</span>
-                </button>
-              </div>
-            </form>
-          )}
+                  <h3 className="font-bold text-gray-900 text-base mb-2">Privacy & Visibility</h3>
 
-          {/* Tab 3: Notifications */}
-          {activeTab === "notifications" && (
-            <form onSubmit={handleSave} className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-5">
-              <h3 className="font-bold text-gray-900 text-base mb-2">Notification Preferences</h3>
-
-              {[
-                { key: "applicationUpdates", title: "Application Status Alerts", desc: "Get notified when an employer reviews, shortlists, or schedules an interview." },
-                { key: "recruiterMessages", title: "Direct Chat Messages", desc: "Receive immediate notification when recruiters or peers message you." },
-                { key: "weeklyInternshipsDigest", title: "Weekly Internships Digest", desc: "A curated weekly email of top internships matching your verified skills." },
-                { key: "marketingEmails", title: "Platform Announcements", desc: "Updates about new platform features, hackathons, and webinars." },
-              ].map(({ key, title, desc }) => (
-                <div key={key} className="flex items-center justify-between py-3 border-b border-gray-50">
-                  <div>
-                    <div className="font-bold text-xs sm:text-sm text-gray-800">{title}</div>
-                    <div className="text-xs text-gray-500">{desc}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setNotifs({ ...notifs, [key]: !notifs[key] })}
-                    className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 ${
-                      notifs[key] ? "bg-[#4B9C93]" : "bg-gray-300"
-                    }`}
-                  >
+                  {[
+                    {
+                      key: "publicProfile",
+                      title: "Public Talent Profile",
+                      desc: "Allow partner companies and peer developers to find your portfolio via search.",
+                    },
+                    {
+                      key: "showScoresToRecruiters",
+                      title: "Display Verified Skill Scores",
+                      desc: "Show percentage scores and test results directly on your applications.",
+                    },
+                    {
+                      key: "allowDirectMessages",
+                      title: "Allow Recruiter Inquiries",
+                      desc: "Permit approved tech companies to send interview requests directly.",
+                    },
+                  ].map(({ key, title, desc }) => (
                     <div
-                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                        notifs[key] ? "translate-x-6" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-              ))}
+                      key={key}
+                      className="flex items-center justify-between gap-4 py-3 border-b border-gray-50"
+                    >
+                      <div>
+                        <div className="font-bold text-xs sm:text-sm text-gray-800">{title}</div>
+                        <div className="text-xs text-gray-500">{desc}</div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-pressed={Boolean(privacy[key])}
+                        aria-label={`Toggle ${title}`}
+                        onClick={() => setPrivacy({ ...privacy, [key]: !privacy[key] })}
+                        className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 shrink-0 ${
+                          privacy[key] ? "bg-[#4B9C93]" : "bg-gray-300"
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            privacy[key] ? "translate-x-6" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  ))}
 
-              <div className="pt-4 flex justify-end">
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>Save Preferences</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Tab 4: Privacy */}
-          {activeTab === "privacy" && (
-            <form onSubmit={handleSave} className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-5">
-              <h3 className="font-bold text-gray-900 text-base mb-2">Privacy & Visibility</h3>
-
-              {[
-                { key: "publicProfile", title: "Public Talent Profile", desc: "Allow partner companies and peer developers to find your portfolio via search." },
-                { key: "showScoresToRecruiters", title: "Display Verified Skill Scores", desc: "Show percentage scores and test results directly on your applications." },
-                { key: "allowDirectMessages", title: "Allow Recruiter Inquiries", desc: "Permit approved tech companies to send interview requests directly." },
-              ].map(({ key, title, desc }) => (
-                <div key={key} className="flex items-center justify-between py-3 border-b border-gray-50">
-                  <div>
-                    <div className="font-bold text-xs sm:text-sm text-gray-800">{title}</div>
-                    <div className="text-xs text-gray-500">{desc}</div>
+                  <div className="pt-4 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] disabled:opacity-60 text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      {saving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>{saving ? "Saving..." : "Save Privacy"}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPrivacy({ ...privacy, [key]: !privacy[key] })}
-                    className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 ${
-                      privacy[key] ? "bg-[#4B9C93]" : "bg-gray-300"
-                    }`}
-                  >
-                    <div
-                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                        privacy[key] ? "translate-x-6" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-              ))}
-
-              <div className="pt-4 flex justify-end">
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-full bg-[#4B9C93] hover:bg-[#3d867e] text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>Save Privacy</span>
-                </button>
-              </div>
-            </form>
+                </form>
+              )}
+            </>
           )}
         </main>
       </div>

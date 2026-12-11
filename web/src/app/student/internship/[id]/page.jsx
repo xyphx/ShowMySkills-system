@@ -1,7 +1,8 @@
 import InternshipDetailClient from "@/app/internships/[id]/InternshipDetailClient";
+import { getInternshipStaticParams } from "@/lib/internshipDeck";
 
-export function generateStaticParams() {
-  return [{ id: "preview" }];
+export async function generateStaticParams() {
+  return await getInternshipStaticParams();
 }
 
 export default async function StudentInternshipDetailRoute({ params }) {

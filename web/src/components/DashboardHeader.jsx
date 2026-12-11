@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Heart,
   Bell,
@@ -16,40 +16,31 @@ import {
   Rocket,
   CheckCircle2,
   ExternalLink,
+  Building2,
 } from "lucide-react";
 import { useSidebar } from "@/context/SidebarContext";
-import { notificationService, authService } from "@/services/apiClient";
+import { notificationService, authService, tokenStorage } from "@/services/apiClient";
+import { getUserRole, useAuth } from "@/hooks/useAuth";
 
 export default function DashboardHeader({
   title,
   subtitle,
 }) {
   const pathname = usePathname() || "";
+  const router = useRouter();
   const { toggleSidebar } = useSidebar();
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [planToast, setPlanToast] = useState("");
-  const [user, setUser] = useState(null);
+  const { user, authResolved, hasSession } = useAuth();
 
   useEffect(() => {
     let isMounted = true;
-    if (typeof window !== "undefined") {
-      try {
-        const stored = localStorage.getItem("user");
-        if (stored) setUser(JSON.parse(stored));
-      } catch {}
-    }
-    authService.getCurrentUser().then((res) => {
-      if (isMounted && res) {
-        setUser(res);
-      }
-    }).catch(() => {});
-
     notificationService.list().then((res) => {
       if (isMounted && res && Array.isArray(res)) {
-        setNotifications(res);
+        setNotifications(uniqueNotifications(res));
       }
     }).catch(() => {});
     return () => {
@@ -58,8 +49,8 @@ export default function DashboardHeader({
   }, []);
 
   const handlePlanClick = () => {
-    setPlanToast("currently not avalable");
-    setTimeout(() => setPlanToast(""), 3000);
+    const isCompany = pathname.startsWith("/company") || user?.role === "company";
+    router.push(isCompany ? "/company/plans" : "/student/plans");
   };
 
   const notifRef = useRef(null);
@@ -82,21 +73,62 @@ export default function DashboardHeader({
   const unreadCount = notifications.filter((n) => n.unread).length;
 
   const handleMarkAllRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+    setNotifications((previous) => markNotificationsRead(previous));
     notificationService.markRead();
   };
 
-  const role = pathname.startsWith("/company")
+  // Handle role sign-out and session cleanup, redirecting to public landing page (/)
+  const handleLogout = async () => {
+    setShowProfileMenu(false);
+    try {
+      await authService.logout();
+    } catch (err) {
+      console.error("Logout error:", err);
+      tokenStorage.clearTokens();
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("user");
+        sessionStorage.removeItem("user");
+      }
+    }
+    window.location.href = "/";
+  };
+
+  // Redirect unauthenticated sessions away from protected routes (e.g. after logout or on browser Back)
+  useEffect(() => {
+    if (authResolved && !hasSession) {
+      const isProtected =
+        pathname.startsWith("/admin") ||
+        pathname.startsWith("/company") ||
+        pathname.startsWith("/college") ||
+        pathname.startsWith("/student") ||
+        pathname === "/profile" ||
+        pathname === "/settings";
+
+      if (isProtected) {
+        window.location.replace("/login");
+      }
+    }
+  }, [authResolved, hasSession, pathname]);
+
+  const routeRole = pathname.startsWith("/company")
     ? "company"
     : pathname.startsWith("/admin")
     ? "admin"
+    : pathname.startsWith("/college")
+    ? "college"
     : pathname.startsWith("/student")
     ? "student"
-    : "guest";
+    : null;
+  const userRole = getUserRole(user);
+  const role = authResolved && !hasSession
+    ? "guest"
+    : userRole || routeRole;
 
   const displayTitle =
     title ||
-    (role === "guest"
+    (role == null
+      ? ""
+      : role === "guest"
       ? "Explore Opportunities"
       : role === "company"
       ? (user?.companyProfile?.companyName ? `Welcome back, ${user.companyProfile.companyName}` : (user?.name ? `Welcome back, ${user.name}` : "Welcome back"))
@@ -109,18 +141,20 @@ export default function DashboardHeader({
   const displaySubtitle =
     subtitle !== undefined
       ? subtitle
+      : role == null
+      ? null
       : role === "guest"
       ? "Browse verified tech internships, peer projects, and student innovators"
       : role === "company"
       ? "Track applicant pipelines and discover top campus engineers"
       : role === "admin"
-      ? "System-wide handles, moderation queue, and network metrics"
+      ? null
       : "Here's how your profile is performing this week";
 
   return (
     <header
       id="dashboard-header"
-      className="sticky top-0 z-30 px-4 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between border-b border-gray-100 bg-[#F7F9F9]/85 backdrop-blur-md shrink-0"
+      className="sticky top-0 z-[60] px-4 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between border-b border-gray-100 bg-[#F7F9F9]/85 backdrop-blur-md shrink-0"
     >
       {/* ──── Left: Hamburger Button + Greeting ──── */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -147,8 +181,8 @@ export default function DashboardHeader({
       </div>
 
       {/* ──── Right: Action Controls ──── */}
-      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-        {role === "guest" ? (
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {role == null ? null : role === "guest" ? (
           <>
             <Link
               href="/login"
@@ -167,6 +201,17 @@ export default function DashboardHeader({
           </>
         ) : role === "company" ? (
           <>
+            {/* Free Plan Badge */}
+            <button
+              type="button"
+              onClick={handlePlanClick}
+              id="header-company-plan-badge"
+              className="inline-flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold text-[#4B9C93] bg-[#E6F7F3] hover:bg-[#d8f3ec] border border-[#4B9C93]/20 rounded-full px-2.5 sm:px-3.5 py-1 sm:py-1.5 transition-colors cursor-pointer shrink-0"
+            >
+              <Rocket className="w-3 h-3 text-[#4B9C93]" />
+              <span>Free Plan</span>
+            </button>
+
             {/* Notification Bell */}
             <div className="relative" ref={notifRef}>
               <button
@@ -196,25 +241,100 @@ export default function DashboardHeader({
                     )}
                   </div>
                   <div className="divide-y divide-gray-50 max-h-72 overflow-y-auto">
-                    {notifications.map((n, index) => (
-                      <div key={n._id || n.id || index} className="py-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-xs text-gray-900">{n.title}</span>
-                          <span className="text-[10px] text-gray-400">{n.time}</span>
-                        </div>
-                        <p className="text-[11px] text-gray-500 mt-0.5 leading-snug">{n.desc}</p>
-                      </div>
-                    ))}
+                    <NotificationList
+                      notifications={notifications}
+                      variant="popover"
+                      onMarkRead={handleMarkRead}
+                    />
                   </div>
                 </div>
               )}
             </div>
 
-            <div
-              id="header-avatar"
-              className="w-9 h-9 rounded-full bg-[#1F2937] text-white flex items-center justify-center text-xs font-bold cursor-pointer"
-            >
-              CO
+            {/* Interactive Company Avatar & Profile Dropdown */}
+            <div className="relative" ref={profileRef}>
+              <button
+                onClick={() => setShowProfileMenu((prev) => !prev)}
+                id="header-avatar-btn"
+                aria-label="Company Profile Menu"
+                className="w-9 h-9 rounded-full bg-[#1F2937] text-white flex items-center justify-center text-xs font-bold cursor-pointer hover:ring-2 hover:ring-gray-700/30 transition-all shadow-xs"
+              >
+                {user?.companyProfile?.companyName
+                  ? user.companyProfile.companyName.charAt(0).toUpperCase()
+                  : user?.name
+                  ? user.name.charAt(0).toUpperCase()
+                  : "CO"}
+              </button>
+
+              {/* Profile Dropdown Menu */}
+              {showProfileMenu && (
+                <div className="absolute right-0 top-11 w-60 bg-white rounded-2xl shadow-xl border border-gray-100 p-2 z-50">
+                  {/* User Info Header */}
+                  <div className="p-3 bg-gray-50 rounded-xl mb-1.5">
+                    <div className="font-bold text-xs text-gray-900 truncate">
+                      {user?.companyProfile?.companyName || user?.name || "Company Account"}
+                    </div>
+                    <div className="text-[11px] text-gray-500 truncate">
+                      {user?.email || "Account Active"}
+                    </div>
+                    <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 bg-slate-200/70 px-2 py-0.5 rounded-full">
+                      <Building2 className="w-2.5 h-2.5" />
+                      Company Account
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        handlePlanClick();
+                      }}
+                      className="mt-1.5 ml-1.5 inline-flex items-center gap-1 text-[10px] font-bold text-[#4B9C93] bg-[#E6F7F3] hover:bg-[#d8f3ec] px-2 py-0.5 rounded-full cursor-pointer transition-colors"
+                    >
+                      <Rocket className="w-2.5 h-2.5" />
+                      Free Plan Active
+                    </button>
+                  </div>
+
+                  {/* Menu Links */}
+                  <div className="space-y-0.5">
+                    <Link
+                      href="/company/profile"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100 transition-colors"
+                    >
+                      <Building2 className="w-4 h-4 text-gray-400" />
+                      <span>My Profile</span>
+                    </Link>
+                    <Link
+                      href="/settings"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100 transition-colors"
+                    >
+                      <Settings className="w-4 h-4 text-gray-400" />
+                      <span>Account Settings</span>
+                    </Link>
+                    <Link
+                      href="/help"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100 transition-colors"
+                    >
+                      <HelpCircle className="w-4 h-4 text-gray-400" />
+                      <span>Help & Support</span>
+                    </Link>
+                  </div>
+
+                  <div className="my-1 border-t border-gray-100" />
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    id="header-logout-btn"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer text-left"
+                  >
+                    <LogOut className="w-4 h-4 text-red-500" />
+                    <span>Log Out</span>
+                  </button>
+                </div>
+              )}
             </div>
           </>
         ) : role === "admin" ? (
@@ -223,11 +343,59 @@ export default function DashboardHeader({
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
               Active Node
             </span>
-            <div
-              id="header-avatar"
-              className="w-9 h-9 rounded-full bg-[#A10C00] text-white flex items-center justify-center text-xs font-bold cursor-pointer"
-            >
-              AD
+            {/* Interactive Admin Avatar & Profile Dropdown */}
+            <div className="relative" ref={profileRef}>
+              <button
+                onClick={() => setShowProfileMenu((prev) => !prev)}
+                id="header-avatar-btn"
+                aria-label="Admin Profile Menu"
+                className="w-9 h-9 rounded-full bg-[#A10C00] text-white flex items-center justify-center text-xs font-bold cursor-pointer hover:ring-2 hover:ring-red-700/30 transition-all shadow-xs"
+              >
+                {user?.name ? user.name.charAt(0).toUpperCase() : "AD"}
+              </button>
+
+              {/* Profile Dropdown Menu */}
+              {showProfileMenu && (
+                <div className="absolute right-0 top-11 w-60 bg-white rounded-2xl shadow-xl border border-gray-100 p-2 z-50">
+                  {/* User Info Header */}
+                  <div className="p-3 bg-gray-50 rounded-xl mb-1.5">
+                    <div className="font-bold text-xs text-gray-900 truncate">
+                      {user?.name || "Admin User"}
+                    </div>
+                    <div className="text-[11px] text-gray-500 truncate">
+                      {user?.email || "Account Active"}
+                    </div>
+                    <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                      <ShieldCheck className="w-2.5 h-2.5" />
+                      Admin Node Active
+                    </span>
+                  </div>
+
+                  {/* Menu Links */}
+                  <div className="space-y-0.5">
+                    <Link
+                      href="/settings"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100 transition-colors"
+                    >
+                      <Settings className="w-4 h-4 text-gray-400" />
+                      <span>Account Settings</span>
+                    </Link>
+                  </div>
+
+                  <div className="my-1 border-t border-gray-100" />
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    id="header-logout-btn"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer text-left"
+                  >
+                    <LogOut className="w-4 h-4 text-red-500" />
+                    <span>Log Out</span>
+                  </button>
+                </div>
+              )}
             </div>
           </>
         ) : (
@@ -292,20 +460,11 @@ export default function DashboardHeader({
                   </div>
 
                   <div className="divide-y divide-gray-50 max-h-72 overflow-y-auto">
-                    {notifications.map((n, index) => (
-                      <div
-                        key={n._id || n.id || index}
-                        className={`py-3 px-2 rounded-xl transition-colors ${
-                          n.unread ? "bg-[#E6F7F3]/30" : "hover:bg-gray-50"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-xs text-gray-900">{n.title}</span>
-                          <span className="text-[10px] text-gray-400">{n.time}</span>
-                        </div>
-                        <p className="text-[11.5px] text-gray-600 mt-0.5 leading-snug">{n.desc}</p>
-                      </div>
-                    ))}
+                    <NotificationList
+                      notifications={notifications}
+                      variant="dropdown"
+                      onMarkRead={handleMarkRead}
+                    />
                   </div>
 
                   <div className="pt-2 text-center border-t border-gray-100 mt-1">
@@ -327,9 +486,25 @@ export default function DashboardHeader({
                 onClick={() => setShowProfileMenu((prev) => !prev)}
                 id="header-avatar-btn"
                 aria-label="User Profile Menu"
-                className="w-9 h-9 rounded-full bg-[#4B9C93] text-white flex items-center justify-center text-sm font-bold cursor-pointer hover:ring-2 hover:ring-[#4B9C93]/30 transition-all shadow-xs"
+                className="w-9 h-9 rounded-full bg-[#4B9C93] text-white flex items-center justify-center text-sm font-bold cursor-pointer hover:ring-2 hover:ring-[#4B9C93]/30 transition-all shadow-xs overflow-hidden"
               >
-                {user?.name ? user.name.charAt(0).toUpperCase() : (role === "admin" ? "A" : role === "company" ? "C" : role === "college" ? "U" : "S")}
+                {user?.profileIcon ? (
+                  <img
+                    src={user.profileIcon}
+                    alt={user?.name || "Avatar"}
+                    className="w-full h-full object-cover"
+                  />
+                ) : user?.name ? (
+                  user.name.charAt(0).toUpperCase()
+                ) : role === "admin" ? (
+                  "A"
+                ) : role === "company" ? (
+                  "C"
+                ) : role === "college" ? (
+                  "U"
+                ) : (
+                  "S"
+                )}
               </button>
 
               {/* Profile Dropdown Menu */}
@@ -386,14 +561,15 @@ export default function DashboardHeader({
 
                   <div className="my-1 border-t border-gray-100" />
 
-                  <Link
-                    href="/login"
-                    onClick={() => setShowProfileMenu(false)}
-                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 transition-colors"
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    id="header-logout-btn"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer text-left"
                   >
                     <LogOut className="w-4 h-4 text-red-500" />
                     <span>Log Out</span>
-                  </Link>
+                  </button>
                 </div>
               )}
             </div>

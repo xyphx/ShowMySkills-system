@@ -34,6 +34,7 @@ import {
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import { apiRequest, applicationService, internshipService, authService, uploadService } from "@/services/apiClient";
+import { formatStipend } from "@/lib/internshipDeck";
 
 const statusTabs = ["All", "Applied", "Reviewing", "Shortlisted", "Interviewing", "Hired", "Rejected"];
 
@@ -88,10 +89,13 @@ function CompanyApplicationsContent() {
     customDurationUnit: "Months",
     skills: "",
     compensationType: "paid",
+    payPeriod: "monthly",
+    stipendMode: "range",
     stipendMin: "",
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
   });
   const [customDepartment, setCustomDepartment] = useState("");
@@ -152,13 +156,55 @@ function CompanyApplicationsContent() {
 
     applicationService.getCompanyApplications({}).then((res) => {
       if (isMounted && res && Array.isArray(res)) {
-        setApplications(res);
+        const mapped = res.map((app) => {
+          const snap = app.candidateSnapshot || {};
+          const basic = app.basicDetails || {};
+          const internObj = typeof app.internship === "object" && app.internship ? app.internship : null;
+          const internId = internObj ? (internObj._id || internObj.id) : (app.internship || app.internshipId);
+          const candidateName = basic.name || snap.name || app.name || "Candidate";
+          const candidateAvatar =
+            snap.avatar ||
+            app.avatar ||
+            `https://ui-avatars.com/api/?name=${encodeURIComponent(candidateName)}&background=4B9C93&color=fff`;
+
+          return {
+            ...app,
+            id: app._id || app.id,
+             applicationId: app._id || app.id,
+            internshipId: internId || "",
+            name: candidateName,
+            email: basic.email || snap.email || app.email || "",
+            phone: snap.phone || app.phone || "",
+            college: basic.college || snap.college || app.college || "",
+            score: snap.score ?? app.score ?? 85,
+            avatar: candidateAvatar,
+            skills: Array.isArray(snap.skills) ? snap.skills : Array.isArray(app.skills) ? app.skills : [],
+            githubUrl: basic.githubUrl || snap.githubUrl || app.githubUrl || "",
+            linkedinUrl: basic.linkedinUrl || snap.linkedinUrl || app.linkedinUrl || "",
+            portfolioUrl: basic.portfolioUrl || snap.portfolioUrl || app.portfolioUrl || "",
+            resumeUrl: basic.resumeUrl || snap.resumeUrl || app.resumeUrl || "",
+            resumeName: basic.resumeName || "",
+            questionSnapshots: Array.isArray(app.questionSnapshots) ? app.questionSnapshots : [],
+            answers: Array.isArray(app.answers) ? app.answers : [],
+            role: app.roleTitle || internObj?.role || app.role || "Internship Role",
+            appliedDate:
+              app.appliedDate && !isNaN(new Date(app.appliedDate).getTime())
+                ? new Date(app.appliedDate).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })
+                : "Recently",
+            status: (app.status || "applied").replace(/^./, (c) => c.toUpperCase()),
+          };
+        });
+        setApplications(mapped);
       }
     }).catch(() => {});
 
-    internshipService.list({}).then((res) => {
+    internshipService.list({ status: "all", limit: 50 }).then((res) => {
       if (isMounted && res && Array.isArray(res)) {
-        setCompanyInternships(res);
+        setCompanyInternships(res.map((i) => ({ ...i, id: i._id || i.id })));
       }
       if (isMounted) setLoading(false);
     }).catch(() => {
@@ -226,7 +272,7 @@ function CompanyApplicationsContent() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(file.type)) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       alert("Invalid format. Please upload JPEG, PNG, or WebP.");
       return;
     }
@@ -240,8 +286,14 @@ function CompanyApplicationsContent() {
     try {
       const res = await uploadService.uploadInternshipPoster(file);
       const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || res?.fileId || "";
       if (url) {
-        setPostForm((prev) => ({ ...prev, posterImage: url, posterUploading: false }));
+        setPostForm((prev) => ({
+          ...prev,
+          posterImage: url,
+          posterImageFileId: fileId,
+          posterUploading: false,
+        }));
       } else {
         throw new Error("No URL returned from upload");
       }
@@ -286,7 +338,7 @@ function CompanyApplicationsContent() {
       errors.duration = "Duration is required.";
     } else if (postForm.durationChoice === "custom") {
       const val = Number(postForm.customDurationValue);
-      if (!postForm.customDurationValue.toString().trim() || Number.isNaN(val) || val <= 0) {
+      if (!postForm.customDurationValue.toString().trim() || !Number.isFinite(val) || val <= 0) {
         errors.duration = "Please enter a positive duration value (e.g. 10 Weeks or 4 Months).";
       }
     }
@@ -305,12 +357,12 @@ function CompanyApplicationsContent() {
     if (postForm.compensationType === "paid") {
       const min = postForm.stipendMin !== "" ? Number(postForm.stipendMin) : NaN;
       const max = postForm.stipendMax !== "" ? Number(postForm.stipendMax) : NaN;
-      if (Number.isNaN(min) || Number.isNaN(max)) {
-        errors.stipend = "Both minimum and maximum monthly stipend amounts are required.";
-      } else if (min < 0 || max < 0) {
+      if (!Number.isFinite(min) || (postForm.stipendMode === "range" && !Number.isFinite(max))) {
+        errors.stipend = postForm.stipendMode === "fixed" ? "A valid monthly stipend amount is required." : "Both minimum and maximum monthly stipend amounts are required.";
+      } else if (min < 0 || (postForm.stipendMode === "range" && max < 0)) {
         errors.stipend = "Stipend amounts cannot be negative.";
-      } else if (max <= min) {
-        errors.stipend = "Maximum stipend must be greater than minimum stipend.";
+      } else if (postForm.stipendMode === "range" && min > max) {
+        errors.stipend = "Minimum stipend cannot exceed maximum stipend.";
       }
     } else if (postForm.compensationType === "flexible") {
       const hasMin = postForm.stipendMin !== "" && postForm.stipendMin !== null;
@@ -344,16 +396,26 @@ function CompanyApplicationsContent() {
     let stipendMin = 0;
     let stipendMax = 0;
     let stipendText = "Unpaid";
+    const payPeriod = postForm.compensationType === "paid" ? (postForm.payPeriod || "monthly") : null;
+    const payPeriodSuffix = {
+      monthly: " / month",
+      daily: " / day",
+      hourly: " / hour",
+      total: " total",
+    }[payPeriod] || " / month";
 
     if (postForm.compensationType === "paid") {
       stipendMin = Number(postForm.stipendMin);
       stipendMax = Number(postForm.stipendMax);
-      stipendText = `₹${stipendMin.toLocaleString("en-IN")} - ₹${stipendMax.toLocaleString("en-IN")} / month`;
+      const isFixed = postForm.stipendMode === "fixed" || stipendMin === stipendMax;
+      stipendText = isFixed
+        ? `₹${stipendMin.toLocaleString("en-IN")}${payPeriodSuffix}`
+        : `₹${stipendMin.toLocaleString("en-IN")}–₹${stipendMax.toLocaleString("en-IN")}${payPeriodSuffix}`;
     } else if (postForm.compensationType === "flexible") {
       if (postForm.stipendMin !== "" && postForm.stipendMax !== "") {
         stipendMin = Number(postForm.stipendMin);
         stipendMax = Number(postForm.stipendMax);
-        stipendText = `₹${stipendMin.toLocaleString("en-IN")} - ₹${stipendMax.toLocaleString("en-IN")} / month (Flexible)`;
+        stipendText = `₹${stipendMin.toLocaleString("en-IN")}–₹${stipendMax.toLocaleString("en-IN")} / month (Flexible)`;
       } else {
         stipendText = "Flexible";
       }
@@ -370,11 +432,14 @@ function CompanyApplicationsContent() {
       department: resolvedDepartment,
       track: resolvedTrack,
       compensationType: postForm.compensationType,
+      payPeriod,
+      stipendMode: postForm.stipendMode,
       stipendMin,
-      stipendMax,
+      ...(postForm.compensationType === "paid" && postForm.stipendMode === "fixed" ? {} : { stipendMax }),
       stipendText,
       stipend: stipendText,
       posterImage: postForm.posterImage || "",
+      posterImageFileId: postForm.posterImage ? postForm.posterImageFileId || "" : "",
       status: "active",
     };
 
@@ -408,10 +473,13 @@ function CompanyApplicationsContent() {
       customDurationUnit: "Months",
       skills: "",
       compensationType: "paid",
+      payPeriod: "monthly",
+      stipendMode: "range",
       stipendMin: "",
       stipendMax: "",
       description: "",
       posterImage: "",
+      posterImageFileId: "",
       posterUploading: false,
     });
     setCustomDepartment("");
@@ -566,11 +634,15 @@ function CompanyApplicationsContent() {
                   </span>
                   <span className="inline-flex items-center gap-1 text-gray-500">
                     <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                    {activeInternship.location} ({activeInternship.mode})
+                    {activeInternship.mode?.toLowerCase() === "remote"
+                      ? "Remote"
+                      : activeInternship.location
+                      ? `${activeInternship.location} (${activeInternship.mode})`
+                      : activeInternship.mode || "Onsite"}
                   </span>
                   <span className="inline-flex items-center gap-1 text-gray-500">
                     <Banknote className="w-3.5 h-3.5 text-gray-400" />
-                    {activeInternship.stipend}
+                    {formatStipend(activeInternship)}
                   </span>
                   <span className="inline-flex items-center gap-1 text-gray-500">
                     <Calendar className="w-3.5 h-3.5 text-gray-400" />
@@ -793,29 +865,106 @@ function CompanyApplicationsContent() {
                   </div>
                 </div>
 
-                <div className="space-y-3 py-3 border-y border-gray-100 text-xs text-gray-600">
+                <div className="space-y-3 py-3 border-y border-gray-100 text-xs text-gray-600 max-h-[55vh] overflow-y-auto">
                   <div className="flex items-center gap-2">
                     <Mail className="w-4 h-4 text-gray-400" />
                     <span>{selectedCandidate.email}</span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Phone className="w-4 h-4 text-gray-400" />
-                    <span>{selectedCandidate.phone}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <ExternalLink className="w-4 h-4 text-gray-400" />
-                    <a
-                      href={selectedCandidate.portfolioUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[#4B9C93] hover:underline font-semibold"
-                    >
-                      {selectedCandidate.portfolioUrl}
-                    </a>
-                  </div>
+                  {selectedCandidate.phone && (
+                    <div className="flex items-center gap-2">
+                      <Phone className="w-4 h-4 text-gray-400" />
+                      <span>{selectedCandidate.phone}</span>
+                    </div>
+                  )}
+                  {selectedCandidate.resumeUrl && (
+                    <div className="flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-[#4B9C93]" />
+                      <button type="button" onClick={async () => {
+                        const blob = await uploadService.downloadResume("application-resume", selectedCandidate.applicationId);
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = selectedCandidate.resumeName || "candidate-resume.pdf";
+                        link.click();
+                        URL.revokeObjectURL(url);
+                      }} className="text-[#4B9C93] hover:underline font-semibold">
+                        {selectedCandidate.resumeName || "Download Submitted Resume"}
+                      </button>
+                    </div>
+                  )}
+                  {selectedCandidate.githubUrl && (
+                    <div className="flex items-center gap-2">
+                      <ExternalLink className="w-4 h-4 text-gray-400" />
+                      <span className="text-gray-400">GitHub:</span>
+                      <a
+                        href={selectedCandidate.githubUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#4B9C93] hover:underline font-semibold break-all"
+                      >
+                        {selectedCandidate.githubUrl}
+                      </a>
+                    </div>
+                  )}
+                  {selectedCandidate.linkedinUrl && (
+                    <div className="flex items-center gap-2">
+                      <ExternalLink className="w-4 h-4 text-gray-400" />
+                      <span className="text-gray-400">LinkedIn:</span>
+                      <a
+                        href={selectedCandidate.linkedinUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#4B9C93] hover:underline font-semibold break-all"
+                      >
+                        {selectedCandidate.linkedinUrl}
+                      </a>
+                    </div>
+                  )}
+                  {selectedCandidate.portfolioUrl && (
+                    <div className="flex items-center gap-2">
+                      <ExternalLink className="w-4 h-4 text-gray-400" />
+                      <span className="text-gray-400">Portfolio:</span>
+                      <a
+                        href={selectedCandidate.portfolioUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#4B9C93] hover:underline font-semibold break-all"
+                      >
+                        {selectedCandidate.portfolioUrl}
+                      </a>
+                    </div>
+                  )}
+
+                  {selectedCandidate.questionSnapshots?.length > 0 && (
+                    <div className="bg-[#F7F9F9] p-3.5 rounded-xl border border-gray-200/80 space-y-2.5">
+                      <span className="font-bold text-gray-800 block">
+                        Screening Question Answers:
+                      </span>
+                      {selectedCandidate.questionSnapshots.map((q, qIdx) => {
+                        const matched = selectedCandidate.answers?.find(
+                          (a) => a.questionId === q.id
+                        );
+                        return (
+                          <div key={q.id || qIdx} className="space-y-0.5">
+                            <p className="font-semibold text-gray-700">
+                              {qIdx + 1}. {q.prompt}
+                            </p>
+                            <p className="text-gray-900 pl-2.5 border-l-2 border-[#4B9C93]/40 whitespace-pre-wrap">
+                              {matched?.answer || (
+                                <span className="italic text-gray-400">No answer provided</span>
+                              )}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="bg-gray-50 p-3 rounded-xl border border-gray-100">
-                    <span className="font-bold text-gray-700 block mb-1">Recruiter Notes:</span>
-                    <p className="text-gray-500 leading-relaxed">{selectedCandidate.notes}</p>
+                    <span className="font-bold text-gray-700 block mb-1">Applicant / Recruiter Notes:</span>
+                    <p className="text-gray-500 leading-relaxed">
+                      {selectedCandidate.notes || "No notes added."}
+                    </p>
                   </div>
                 </div>
 
@@ -1042,7 +1191,8 @@ function CompanyApplicationsContent() {
                         <div className="flex items-center gap-2">
                           <input
                             type="number"
-                            min="1"
+                            step="any"
+                            min="0"
                             placeholder="Value (e.g. 10)"
                             value={postForm.customDurationValue}
                             onChange={(e) => {
@@ -1088,7 +1238,7 @@ function CompanyApplicationsContent() {
                       {[
                         { id: "paid", label: "Paid" },
                         { id: "unpaid", label: "Unpaid" },
-                        { id: "flexible", label: "Flexible" },
+                        { id: "skill-based", label: "Skill-based" },
                       ].map((type) => (
                         <button
                           key={type.id}
@@ -1115,43 +1265,86 @@ function CompanyApplicationsContent() {
 
                     {/* Paid: Required Min and Max */}
                     {postForm.compensationType === "paid" && (
-                      <div className="pt-2">
-                        <p className="text-[11px] text-gray-500 mb-1.5 font-medium">
-                          Monthly Stipend Range (₹) *
-                        </p>
-                        <div className="grid grid-cols-2 gap-3">
-                          <input
-                            type="number"
-                            min="0"
-                            placeholder="Min (e.g. 15000)"
-                            value={postForm.stipendMin}
-                            onChange={(e) => {
+                      <div className="pt-2 space-y-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-gray-500 mb-1">Pay Period *</label>
+                          <select
+                            value={postForm.payPeriod || "monthly"}
+                            onChange={(e) =>
                               setPostForm((prev) => ({
                                 ...prev,
-                                stipendMin: e.target.value,
-                              }));
-                              if (formErrors.stipend) {
-                                setFormErrors((prev) => ({ ...prev, stipend: "" }));
-                              }
-                            }}
+                                payPeriod: e.target.value,
+                              }))
+                            }
                             className="w-full h-10 px-3 bg-white border border-gray-200 rounded-xl text-xs text-gray-800 focus:outline-none focus:border-[#4B9C93]"
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            placeholder="Max (e.g. 25000)"
-                            value={postForm.stipendMax}
-                            onChange={(e) => {
-                              setPostForm((prev) => ({
-                                ...prev,
-                                stipendMax: e.target.value,
-                              }));
-                              if (formErrors.stipend) {
-                                setFormErrors((prev) => ({ ...prev, stipend: "" }));
-                              }
-                            }}
-                            className="w-full h-10 px-3 bg-white border border-gray-200 rounded-xl text-xs text-gray-800 focus:outline-none focus:border-[#4B9C93]"
-                          />
+                          >
+                            <option value="monthly">Monthly</option>
+                            <option value="daily">Daily</option>
+                            <option value="hourly">Hourly</option>
+                            <option value="total">Total for the internship</option>
+                          </select>
+                        </div>
+
+                        <div className="flex gap-3 text-[11px] text-gray-600">
+                          {["fixed", "range"].map((mode) => (
+                            <label key={mode} className="flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="radio"
+                                name="post-stipend-mode"
+                                checked={postForm.stipendMode === mode}
+                                onChange={() =>
+                                  setPostForm((prev) => ({
+                                    ...prev,
+                                    stipendMode: mode,
+                                    stipendMax: mode === "fixed" ? "" : prev.stipendMax,
+                                  }))
+                                }
+                              />
+                              {mode === "fixed" ? "Fixed amount" : "Range"}
+                            </label>
+                          ))}
+                        </div>
+
+                        <div>
+                          <p className="text-[11px] text-gray-500 mb-1.5 font-medium">
+                            {postForm.payPeriod === "daily" ? "Daily" : postForm.payPeriod === "hourly" ? "Hourly" : postForm.payPeriod === "total" ? "Total" : "Monthly"} Stipend {postForm.stipendMode === "range" ? "Range (₹) *" : "(₹) *"}
+                          </p>
+                          <div className={`grid ${postForm.stipendMode === "fixed" ? "grid-cols-1" : "grid-cols-2"} gap-3`}>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Min (e.g. 15000)"
+                              value={postForm.stipendMin}
+                              onChange={(e) => {
+                                setPostForm((prev) => ({
+                                  ...prev,
+                                  stipendMin: e.target.value,
+                                }));
+                                if (formErrors.stipend) {
+                                  setFormErrors((prev) => ({ ...prev, stipend: "" }));
+                                }
+                              }}
+                              className="w-full h-10 px-3 bg-white border border-gray-200 rounded-xl text-xs text-gray-800 focus:outline-none focus:border-[#4B9C93]"
+                            />
+                            {postForm.stipendMode === "range" && (
+                              <input
+                                type="number"
+                                min="0"
+                                placeholder="Max (e.g. 25000)"
+                                value={postForm.stipendMax}
+                                onChange={(e) => {
+                                  setPostForm((prev) => ({
+                                    ...prev,
+                                    stipendMax: e.target.value,
+                                  }));
+                                  if (formErrors.stipend) {
+                                    setFormErrors((prev) => ({ ...prev, stipend: "" }));
+                                  }
+                                }}
+                                className="w-full h-10 px-3 bg-white border border-gray-200 rounded-xl text-xs text-gray-800 focus:outline-none focus:border-[#4B9C93]"
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1162,6 +1355,7 @@ function CompanyApplicationsContent() {
                         This internship is Unpaid. No monetary stipend amount will be saved.
                       </p>
                     )}
+                    {postForm.compensationType === "skill-based" && <p className="text-[11px] text-gray-500 italic pt-1">Skill-based compensation. No monetary stipend amount will be saved.</p>}
 
                     {/* Flexible: Optional Range */}
                     {postForm.compensationType === "flexible" && (
@@ -1254,7 +1448,13 @@ function CompanyApplicationsContent() {
                         />
                         <button
                           type="button"
-                          onClick={() => setPostForm((prev) => ({ ...prev, posterImage: "" }))}
+                          onClick={() =>
+                            setPostForm((prev) => ({
+                              ...prev,
+                              posterImage: "",
+                              posterImageFileId: "",
+                            }))
+                          }
                           className="absolute top-2 right-2 p-1.5 rounded-lg bg-gray-900/70 hover:bg-gray-900 text-white text-xs cursor-pointer"
                           title="Remove Poster"
                         >

@@ -32,6 +32,10 @@ const adminApplicationSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    photoFileId: {
+      type: String,
+      default: '',
+    },
     photoConsent: {
       type: Boolean,
       required: true,

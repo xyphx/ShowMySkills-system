@@ -1,9 +1,357 @@
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { generateOtp } from '../utils/otp.js';
 import { emailService } from './emailService.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
+import { OtpVerification } from '../models/OtpVerification.js';
+import {
+  validateRoleSettingsPayload,
+  sanitizeUserForClient,
+} from '../utils/roleSettingsPolicy.js';
+import { storageService } from './storageService.js';
+
+const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
+const MAX_OTP_ATTEMPTS = 5;
+const MAX_RESENDS_WINDOW = 5;
+const RESEND_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+
+const SAFE_USER_SELECT = '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
+
+async function resolveActorContext(userId, options = {}) {
+  const existingUser = await User.findById(userId);
+  if (!existingUser) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  return { existingUser, actorRole: existingUser.role || options.actorRole || null };
+}
+
+async function applyPasswordChangeIfRequested(userId, data, existingUser = null) {
+  const currentPass = data.currentPassword ?? data.passwords?.current;
+  const newPass = data.newPassword ?? data.passwords?.newPass;
+  const confirmPass = data.confirmPassword ?? data.passwords?.confirmPass;
+  if (!currentPass && !newPass && !confirmPass) return;
+  if (!currentPass || !newPass || (confirmPass !== undefined && confirmPass !== newPass)) {
+    const error = new Error(confirmPass !== undefined && confirmPass !== newPass ? 'New password and confirmation do not match' : 'Current password and new password are required');
+    error.statusCode = 400;
+    throw error;
+  }
+  if (String(newPass).length < 6) {
+    const error = new Error('New password must be at least 6 characters');
+    error.statusCode = 400;
+    throw error;
+  }
+  const user = existingUser || await User.findById(userId);
+  if (!user) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  if (!(await bcrypt.compare(currentPass, user.password))) {
+    const error = new Error('Current password is incorrect');
+    error.statusCode = 400;
+    throw error;
+  }
+  user.password = await bcrypt.hash(newPass, 10);
+  await user.save();
+}
+
+// Use positive projections for profile reads so newly added account/security
+// fields are never exposed by these APIs by default.
+const AUTHENTICATED_PROFILE_FIELDS = [
+  'name email phone role roleTag displayOrder headline bio dob location profileIcon',
+  'college course branch graduationYear experienceLevel',
+  'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
+  'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
+  'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',
+].join(' ');
+
+const PUBLIC_PROFILE_FIELDS = [
+  '_id name role roleTag headline bio location profileIcon',
+  'college course branch graduationYear experienceLevel skills primarySkills projects certifications',
+  'achievements metrics reputationScore topPercentile completionPercentage portfolioUrl',
+  'githubUrl linkedinUrl openToWorkMessage createdAt updatedAt',
+  'companyProfile.companyName companyProfile.logo companyProfile.tagline companyProfile.aboutCompany',
+  'companyProfile.establishedYear companyProfile.industryType companyProfile.companySize',
+  'companyProfile.website companyProfile.linkedin companyProfile.awards companyProfile.certifications',
+  'collegeProfile.collegeName collegeProfile.aboutCollege collegeProfile.establishedYear',
+  'collegeProfile.collegeType collegeProfile.pincode collegeProfile.departments collegeProfile.courses',
+  'collegeProfile.numberOfStudents collegeProfile.numberOfDepartments collegeProfile.placementRate',
+  'collegeProfile.studentsPlaced collegeProfile.companiesVisited collegeProfile.highestPackage',
+  'collegeProfile.averagePackage collegeProfile.internshipParticipation collegeProfile.website collegeProfile.linkedin',
+].join(' ');
+
+export const DIRECTORY_PROFILE_FIELDS = [
+  '_id name role roleTag headline bio location profileIcon',
+  'college course branch graduationYear experienceLevel skills primarySkills projects certifications',
+  'achievements metrics reputationScore topPercentile completionPercentage portfolioUrl githubUrl linkedinUrl',
+  'openToWorkMessage createdAt updatedAt',
+  'companyProfile.companyName companyProfile.tagline companyProfile.industryType companyProfile.companySize',
+  'companyProfile.website companyProfile.logo collegeProfile.collegeName collegeProfile.collegeType',
+  'collegeProfile.website collegeProfile.logo',
+].join(' ');
+
+const DIRECTORY_PROFILE_FIELD_NAMES = new Set(DIRECTORY_PROFILE_FIELDS.split(/\s+/));
+const DIRECTORY_SKILL_FIELDS = new Set(['name', 'level', 'endorsedCount']);
+const DIRECTORY_PROJECT_FIELDS = new Set(['id', 'title', 'description', 'tags', 'verified', 'repoUrl', 'liveUrl']);
+const DIRECTORY_METRIC_FIELDS = new Set(['label', 'value', 'color']);
+const DIRECTORY_CERTIFICATION_FIELDS = new Set(['name', 'issuingOrganization', 'validationDate', 'isVerified']);
+const DIRECTORY_ACHIEVEMENT_FIELDS = new Set(['achievement', 'year']);
+const sanitizeDirectoryItems = (items, allowedFields) => {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => Object.fromEntries(
+      Object.entries(item).filter(([field]) => allowedFields.has(field))
+    ));
+};
+
+export const sanitizeDirectoryUser = (user) => {
+  const source = typeof user?.toObject === 'function' ? user.toObject() : user;
+  if (!source || typeof source !== 'object') return source;
+
+  const sanitized = Object.fromEntries(
+    Object.entries(source).filter(([field]) => DIRECTORY_PROFILE_FIELD_NAMES.has(field))
+  );
+  for (const group of ['companyProfile', 'collegeProfile']) {
+    if (!source[group] || typeof source[group] !== 'object') continue;
+    const nestedFields = [...DIRECTORY_PROFILE_FIELD_NAMES]
+      .filter((field) => field.startsWith(`${group}.`))
+      .map((field) => field.slice(group.length + 1));
+    sanitized[group] = Object.fromEntries(
+      Object.entries(source[group]).filter(([field]) => nestedFields.includes(field))
+    );
+  }
+  if ('skills' in source) {
+    sanitized.skills = sanitizeDirectoryItems(source.skills, DIRECTORY_SKILL_FIELDS);
+  }
+  if ('projects' in source) {
+    sanitized.projects = sanitizeDirectoryItems(source.projects, DIRECTORY_PROJECT_FIELDS);
+  }
+  if ('metrics' in source) {
+    sanitized.metrics = sanitizeDirectoryItems(source.metrics, DIRECTORY_METRIC_FIELDS);
+  }
+  if ('certifications' in source) {
+    sanitized.certifications = sanitizeDirectoryItems(source.certifications, DIRECTORY_CERTIFICATION_FIELDS);
+  }
+  if ('achievements' in source) {
+    sanitized.achievements = sanitizeDirectoryItems(source.achievements, DIRECTORY_ACHIEVEMENT_FIELDS);
+  }
+  return sanitized;
+};
+
+const PUBLIC_PROFILE_FIELD_NAMES = new Set(PUBLIC_PROFILE_FIELDS.split(/\s+/));
+const PUBLIC_COMPANY_PROFILE_FIELDS = new Set([
+  'companyName', 'logo', 'tagline', 'aboutCompany', 'establishedYear',
+  'industryType', 'companySize', 'website', 'linkedin', 'awards', 'certifications',
+]);
+const PUBLIC_COMPANY_AWARD_FIELDS = new Set(['name', 'receivedYear', 'category']);
+const PUBLIC_COMPANY_CERTIFICATION_FIELDS = new Set(['name', 'issuingBody', 'validationDate']);
+const PUBLIC_COLLEGE_PROFILE_FIELDS = new Set([
+  'collegeName', 'aboutCollege', 'establishedYear', 'collegeType', 'departments', 'courses',
+  'numberOfStudents', 'numberOfDepartments', 'placementRate', 'studentsPlaced',
+  'companiesVisited', 'highestPackage', 'averagePackage', 'internshipParticipation',
+  'website', 'linkedin',
+]);
+
+const sanitizeStringArray = (value) =>
+  Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+
+const sanitizePublicProfile = (profile) => {
+  const source = typeof profile?.toObject === 'function' ? profile.toObject() : profile;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return source;
+
+  const sanitized = Object.fromEntries(
+    Object.entries(source).filter(([field]) => PUBLIC_PROFILE_FIELD_NAMES.has(field))
+  );
+  for (const [field, allowedFields] of [
+    ['skills', DIRECTORY_SKILL_FIELDS],
+    ['projects', DIRECTORY_PROJECT_FIELDS],
+    ['metrics', DIRECTORY_METRIC_FIELDS],
+    ['certifications', DIRECTORY_CERTIFICATION_FIELDS],
+    ['achievements', DIRECTORY_ACHIEVEMENT_FIELDS],
+  ]) {
+    if (field in source) sanitized[field] = sanitizeDirectoryItems(source[field], allowedFields);
+  }
+  if ('primarySkills' in source) sanitized.primarySkills = sanitizeStringArray(source.primarySkills);
+
+  if (source.companyProfile && typeof source.companyProfile === 'object' && !Array.isArray(source.companyProfile)) {
+    const company = Object.fromEntries(
+      Object.entries(source.companyProfile).filter(([field]) => PUBLIC_COMPANY_PROFILE_FIELDS.has(field))
+    );
+    if ('awards' in company) company.awards = sanitizeDirectoryItems(company.awards, PUBLIC_COMPANY_AWARD_FIELDS);
+    if ('certifications' in company) {
+      company.certifications = sanitizeDirectoryItems(company.certifications, PUBLIC_COMPANY_CERTIFICATION_FIELDS);
+    }
+    sanitized.companyProfile = company;
+  }
+  if (source.collegeProfile && typeof source.collegeProfile === 'object' && !Array.isArray(source.collegeProfile)) {
+    sanitized.collegeProfile = Object.fromEntries(
+      Object.entries(source.collegeProfile)
+        .filter(([field]) => PUBLIC_COLLEGE_PROFILE_FIELDS.has(field))
+        .map(([field, value]) => [
+          field,
+          ['departments', 'courses'].includes(field) ? sanitizeStringArray(value) : value,
+        ])
+    );
+  }
+  return sanitized;
+};
+
+const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
+const hasItems = (value, predicate = (item) => Boolean(item)) =>
+  Array.isArray(value) && value.some(predicate);
+const hasNamedItem = (value, field) => hasItems(value, (item) => hasText(item?.[field]));
+
+const weightedCompletion = (criteria) => {
+  const total = criteria.reduce((score, [weight, complete]) => score + (complete ? weight : 0), 0);
+  return Math.max(0, Math.min(100, Math.round(total)));
+};
+
+/** Calculate a whole-profile completion score using the user's applicable profile fields. */
+export const calculateProfileCompletion = (profile = {}) => {
+  const role = String(profile.role || 'student').toLowerCase();
+
+  // Company and college accounts use the fields relevant to their profile types.
+  if (role === 'company') {
+    const company = profile.companyProfile || {};
+    return weightedCompletion([
+      [10, hasText(profile.name)],
+      [10, hasText(company.companyName)],
+      [10, hasText(company.tagline)],
+      [20, hasText(company.aboutCompany)],
+      [5, hasText(profile.location)],
+      [5, hasText(company.logo)],
+      [5, Number(company.establishedYear) > 0],
+      [10, hasText(company.industryType)],
+      [10, hasText(company.companySize)],
+      [5, hasText(company.website)],
+      [5, hasText(company.linkedin)],
+      [5, hasNamedItem(company.awards, 'name') || hasNamedItem(company.certifications, 'name')],
+    ]);
+  }
+
+  if (role === 'college') {
+    const college = profile.collegeProfile || {};
+    return weightedCompletion([
+      [10, hasText(profile.name)],
+      [10, hasText(college.collegeName)],
+      [15, hasText(college.aboutCollege)],
+      [5, hasText(profile.profileIcon)],
+      [5, hasText(profile.location)],
+      [5, Number(college.establishedYear) > 0],
+      [10, hasText(college.collegeType)],
+      [5, hasText(college.pincode)],
+      [10, hasItems(college.departments, hasText)],
+      [10, hasItems(college.courses, hasText)],
+      [5, hasText(college.website)],
+      [5, hasText(college.linkedin)],
+      [5, Number(college.numberOfStudents) > 0],
+    ]);
+  }
+
+  const hasEducation = [profile.college, profile.course, profile.branch].map(hasText);
+  return weightedCompletion([
+    [10, hasText(profile.name)],
+    [10, hasText(profile.headline)],
+    [10, hasText(profile.bio)],
+    [5, hasText(profile.location)],
+    [5, hasText(profile.profileIcon)],
+    [5, hasEducation[0]],
+    [5, hasEducation[1]],
+    [5, hasEducation[2]],
+    [5, Number(profile.graduationYear) > 0],
+    [10, hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText)],
+    [10, hasNamedItem(profile.projects, 'title')],
+    [10, hasText(profile.resumeUrl)],
+    [5, hasText(profile.portfolioUrl) || hasText(profile.githubUrl) || hasText(profile.linkedinUrl)],
+    [5, hasNamedItem(profile.certifications, 'name') || hasNamedItem(profile.achievements, 'achievement')],
+  ]);
+};
+
+const mergeProfileUpdate = (currentProfile, updateData) => {
+  const merged = { ...currentProfile };
+  for (const [path, value] of Object.entries(updateData)) {
+    const segments = path.split('.');
+    let target = merged;
+    for (const segment of segments.slice(0, -1)) {
+      target[segment] = { ...(target[segment] || {}) };
+      target = target[segment];
+    }
+    target[segments.at(-1)] = value;
+  }
+  return merged;
+};
+
+const preserveTrustedMetadataForUnchangedItems = (updateData, currentProfile) => {
+  const preserve = (submittedItems, existingItems, identityFields, trustedFields) => {
+    if (!Array.isArray(submittedItems) || !Array.isArray(existingItems)) return submittedItems;
+    const normalizeIdentity = (field, value) => {
+      if (value == null) return null;
+      if (field === 'validationDate') {
+        const date = new Date(value);
+        if (!Number.isNaN(date.getTime())) return date.toISOString();
+      }
+      if (['year', 'receivedYear'].includes(field) && value !== '') return Number(value);
+      return JSON.stringify(value);
+    };
+    return submittedItems.map((submitted) => {
+      const existing = existingItems.find((candidate) => identityFields.every((field) =>
+        normalizeIdentity(field, candidate?.[field]) === normalizeIdentity(field, submitted?.[field])
+      ));
+      if (!existing) return submitted;
+      const result = { ...submitted };
+      for (const field of trustedFields) {
+        if (existing[field] !== undefined) result[field] = existing[field];
+      }
+      return result;
+    });
+  };
+
+  for (const [field, identityFields, trustedFields] of [
+    ['skills', ['name', 'level'], ['endorsedCount']],
+    ['projects', ['id', 'title', 'description', 'tags', 'repoUrl', 'liveUrl'], ['verified']],
+    ['certifications', ['name', 'issuingOrganization', 'validationDate'], ['isVerified', 'certificateFile']],
+    ['achievements', ['achievement', 'year'], ['proofFile']],
+  ]) {
+    if (updateData[field] !== undefined) {
+      updateData[field] = preserve(updateData[field], currentProfile[field], identityFields, trustedFields);
+    }
+  }
+
+  for (const [field, identityFields] of [
+    ['awards', ['name', 'receivedYear', 'category']],
+    ['certifications', ['name', 'issuingBody', 'validationDate']],
+  ]) {
+    const updatePath = `companyProfile.${field}`;
+    if (updateData[updatePath] !== undefined) {
+      updateData[updatePath] = preserve(
+        updateData[updatePath],
+        currentProfile.companyProfile?.[field],
+        identityFields,
+        ['certificateFile']
+      );
+    }
+  }
+};
+
+const synchronizeCompletion = async (user, persist = false) => {
+  const profile = typeof user.toObject === 'function' ? user.toObject() : user;
+  const completionPercentage = calculateProfileCompletion(profile);
+  if (Number(user.completionPercentage) !== completionPercentage) {
+    user.completionPercentage = completionPercentage;
+    if (persist && typeof user.save === 'function') await user.save();
+  }
+  return user;
+};
+
+const hashOtp = (otp) => {
+  return crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
+};
 
 const getJwtSecrets = () => {
   const jwtSecret = process.env.JWT_SECRET || 'dev_secret_key_showmyskills_2026';
@@ -44,7 +392,7 @@ export const generateTokenPair = async (user) => {
   validTokens.push({ token: refreshToken, expiresAt, createdAt: now });
   user.refreshTokens = validTokens.slice(-10);
 
-  await user.save();
+  await user.save({ validateModifiedOnly: true });
 
   return {
     accessToken,
@@ -52,6 +400,71 @@ export const generateTokenPair = async (user) => {
     token: accessToken, // backward compatibility
   };
 };
+
+const SAFE_USER_SELECT =
+  '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
+
+async function resolveActorContext(userId, options = {}) {
+  const isFindByIdMocked = User.findById !== mongoose.Model.findById;
+  let existingUser = null;
+
+  if (mongoose.connection.readyState === 1 || isFindByIdMocked) {
+    existingUser = await User.findById(userId);
+    if (!existingUser) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+  }
+
+  const actorRole = existingUser?.role || options.actorRole || null;
+  return { existingUser, actorRole };
+}
+
+async function applyPasswordChangeIfRequested(userId, data, existingUser = null) {
+  const currentPass = data.currentPassword ?? data.passwords?.current;
+  const newPass = data.newPassword ?? data.passwords?.newPass;
+  const confirmPass = data.confirmPassword ?? data.passwords?.confirmPass;
+
+  if (!currentPass && !newPass && !confirmPass) {
+    return;
+  }
+
+  if (!currentPass || !newPass) {
+    const error = new Error('Current password and new password are required');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (confirmPass !== undefined && confirmPass !== newPass) {
+    const error = new Error('New password and confirmation do not match');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (String(newPass).length < 6) {
+    const error = new Error('New password must be at least 6 characters');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const userDoc = existingUser || (await User.findById(userId));
+  if (!userDoc) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const matches = await bcrypt.compare(currentPass, userDoc.password);
+  if (!matches) {
+    const error = new Error('Current password is incorrect');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  userDoc.password = await bcrypt.hash(newPass, 10);
+  await userDoc.save({ validateModifiedOnly: true });
+}
 
 export const userService = {
   authenticate: async (email, password, role = null) => {
@@ -62,12 +475,6 @@ export const userService = {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const query = {
-      email: normalizedEmail,
-    };
-    if (role) {
-      query.role = role;
-    }
 
     // Pre-check database readiness to avoid hanging on disconnected cluster
     if (mongoose.connection.readyState !== 1) {
@@ -79,9 +486,7 @@ export const userService = {
 
     let user;
     try {
-      user =
-        (await User.findOne(query)) ||
-        (role ? await User.findOne({ email: normalizedEmail }) : null);
+      user = await User.findOne({ email: normalizedEmail });
     } catch (dbErr) {
       if (
         dbErr.name === 'MongoServerSelectionError' ||
@@ -99,7 +504,7 @@ export const userService = {
       throw dbErr;
     }
 
-    if (!user) {
+    if (!user || typeof user.password !== 'string' || !user.password) {
       const error = new Error('Email or password is incorrect.');
       error.statusCode = 401;
       throw error;
@@ -110,6 +515,21 @@ export const userService = {
       const error = new Error('Email or password is incorrect.');
       error.statusCode = 401;
       throw error;
+    }
+
+    if (role) {
+      const expectedRole = String(role).trim().toLowerCase();
+      const actualRole = String(user.role || '').trim().toLowerCase();
+      if (actualRole !== expectedRole) {
+        const article = expectedRole === 'admin' ? 'an' : 'a';
+        const roleLabel = expectedRole.charAt(0).toUpperCase() + expectedRole.slice(1);
+        const error = new Error(
+          `This account is not registered as ${article} ${roleLabel} account. Choose the correct account type.`
+        );
+        error.statusCode = 403;
+        error.code = 'ROLE_MISMATCH';
+        throw error;
+      }
     }
 
     const tokens = await generateTokenPair(user);
@@ -219,6 +639,7 @@ export const userService = {
       companyName = '',
       website = '',
       collegeName = '',
+      verificationToken = null,
     } = userData;
 
     const normalizedEmail = String(email).trim().toLowerCase();
@@ -233,6 +654,22 @@ export const userService = {
       throw error;
     }
 
+    let isEmailPreVerified = false;
+    if (verificationToken) {
+      const otpRecord = await OtpVerification.findOne({
+        target: normalizedEmail,
+        type: 'signup_email',
+        verified: true,
+        verificationToken,
+        used: false,
+      });
+      if (otpRecord) {
+        isEmailPreVerified = true;
+        otpRecord.used = true;
+        await otpRecord.save();
+      }
+    }
+
     const hashedPassword = await bcrypt.hash(password, 10);
     const otp = generateOtp();
     const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
@@ -243,13 +680,14 @@ export const userService = {
       phone: phone || '',
       password: hashedPassword,
       role,
-      roleTag: role === 'admin' ? 'Admin' : 'Regular',
+      roleTag: role === 'student' ? 'Regular Student' : null,
       college: college || collegeName || '',
       graduationYear: graduationYear ? Number(graduationYear) : null,
       collegeId,
       collegeIdDocument,
-      emailVerificationOtp: otp,
-      emailVerificationOtpExpires: otpExpiresAt,
+      emailVerified: isEmailPreVerified,
+      emailVerificationOtp: isEmailPreVerified ? null : otp,
+      emailVerificationOtpExpires: isEmailPreVerified ? null : otpExpiresAt,
     };
 
     if (role === 'company') {
@@ -264,12 +702,16 @@ export const userService = {
       };
     }
 
+    userPayload.completionPercentage = calculateProfileCompletion(userPayload);
+
     const user = await User.create(userPayload);
 
-    try {
-      await emailService.sendVerificationOtp(normalizedEmail, otp);
-    } catch (e) {
-      console.warn('Email dispatch failed, continuing:', e.message);
+    if (!isEmailPreVerified) {
+      try {
+        await emailService.sendVerificationOtp(normalizedEmail, otp);
+      } catch (e) {
+        console.warn('Email dispatch failed, continuing:', e.message);
+      }
     }
 
     const userResponse = user.toObject();
@@ -277,7 +719,158 @@ export const userService = {
     delete userResponse.emailVerificationOtp;
     delete userResponse.emailVerificationOtpExpires;
 
+    if (isEmailPreVerified) {
+      const tokens = await generateTokenPair(user);
+      return {
+        ...userResponse,
+        ...tokens,
+        token: tokens.accessToken,
+        user: userResponse,
+      };
+    }
+
     return userResponse;
+  },
+
+  sendSignupOtp: async (email) => {
+    if (!email || !email.includes('@')) {
+      const err = new Error('A valid email address is required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
+      const err = new Error('Email is already registered. Please log in.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const existingOtp = await OtpVerification.findOne({
+      target: normalizedEmail,
+      type: 'signup_email',
+    });
+
+    const now = new Date();
+
+    if (existingOtp) {
+      const elapsedSinceLastSend = now.getTime() - existingOtp.lastSentAt.getTime();
+      if (elapsedSinceLastSend < RATE_LIMIT_COOLDOWN_MS) {
+        const remainingSec = Math.ceil(
+          (RATE_LIMIT_COOLDOWN_MS - elapsedSinceLastSend) / 1000
+        );
+        const err = new Error(
+          `Please wait ${remainingSec} seconds before requesting a new code.`
+        );
+        err.statusCode = 429;
+        throw err;
+      }
+
+      const isWithinResendWindow =
+        now.getTime() - existingOtp.updatedAt.getTime() < RESEND_WINDOW_MS;
+      if (isWithinResendWindow && existingOtp.resendCount >= MAX_RESENDS_WINDOW) {
+        const err = new Error(
+          'Maximum resend attempts reached. Please try again after 15 minutes.'
+        );
+        err.statusCode = 429;
+        throw err;
+      }
+    }
+
+    const plainOtp = generateOtp();
+    const otpHash = hashOtp(plainOtp);
+    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+
+    await OtpVerification.findOneAndUpdate(
+      { target: normalizedEmail, type: 'signup_email' },
+      {
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        resendCount: existingOtp ? existingOtp.resendCount + 1 : 1,
+        lastSentAt: now,
+        verified: false,
+        verifiedAt: null,
+        used: false,
+        verificationToken: null,
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    try {
+      await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
+    } catch (e) {
+      console.warn('[UserService] Email dispatch failed, continuing:', e.message);
+    }
+
+    return {
+      success: true,
+      message: 'Verification code sent to your email address.',
+    };
+  },
+
+  verifySignupOtp: async (email, otp) => {
+    if (!email || !otp) {
+      const err = new Error('Email and verification code are required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const cleanOtp = String(otp).trim();
+
+    const record = await OtpVerification.findOne({
+      target: normalizedEmail,
+      type: 'signup_email',
+    });
+
+    if (!record) {
+      const err = new Error('No OTP found. Please request a new verification code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const now = new Date();
+
+    if (record.expiresAt < now) {
+      const err = new Error('Verification code has expired. Please request a new code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+      const err = new Error('Too many failed attempts. Code invalidated. Please request a new code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const inputHash = hashOtp(cleanOtp);
+    if (inputHash !== record.otpHash) {
+      record.attempts += 1;
+      await record.save();
+      const remainingAttempts = Math.max(0, MAX_OTP_ATTEMPTS - record.attempts);
+      const err = new Error(
+        remainingAttempts > 0
+          ? `Invalid verification code. ${remainingAttempts} attempts remaining.`
+          : 'Invalid verification code. Maximum attempts reached. Please request a new code.'
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    record.verified = true;
+    record.verifiedAt = now;
+    record.verificationToken = verificationToken;
+    await record.save();
+
+    return {
+      success: true,
+      message: 'Email verified successfully.',
+      verificationToken,
+    };
   },
 
   verifyEmailOtp: async (email, otp) => {
@@ -339,7 +932,7 @@ export const userService = {
     const otp = generateOtp();
     user.passwordResetOtp = otp;
     user.passwordResetOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     try {
       await emailService.sendVerificationOtp(normalizedEmail, otp);
@@ -394,22 +987,75 @@ export const userService = {
     user.password = await bcrypt.hash(newPassword, 10);
     user.passwordResetOtp = null;
     user.passwordResetOtpExpires = null;
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     return { success: true, message: 'Password updated successfully. You can now log in.' };
   },
 
-  getUserById: async (userId) => {
-    const user = await User.findById(userId).select('-password -emailVerificationOtp -passwordResetOtp');
+  getCurrentUserById: async (userId) => {
+    const user = await User.findById(userId).select(AUTHENTICATED_PROFILE_FIELDS);
     if (!user) {
       const error = new Error('User not found');
       error.statusCode = 404;
       throw error;
     }
-    return user;
+    await synchronizeCompletion(user, true);
+    const safeUser = sanitizeUserForClient(user, { includeSessionCount: true });
+    if (typeof safeUser.activeSessionCount !== 'number' && mongoose.connection.readyState === 1 && typeof User.aggregate === 'function') {
+      try {
+        const [sessionData] = await User.aggregate([
+          { $match: { _id: new mongoose.Types.ObjectId(String(userId)) } },
+          {
+            $project: {
+              activeSessionCount: {
+                $size: {
+                  $filter: {
+                    input: { $ifNull: ['$refreshTokens', []] },
+                    as: 'session',
+                    cond: { $gt: ['$$session.expiresAt', new Date()] },
+                  },
+                },
+              },
+            },
+          },
+        ]);
+        if (typeof sessionData?.activeSessionCount === 'number') safeUser.activeSessionCount = sessionData.activeSessionCount;
+      } catch {
+        // Session counts are informational; profile access should still succeed.
+      }
+    }
+    return safeUser;
   },
 
-  updateProfile: async (userId, data) => {
+  getUserById: async (userId, { includeSessionCount = false } = {}) => {
+    // Resume URL is loaded only to calculate the complete score; omit it from
+    // the returned public profile object.
+    const user = await User.findById(userId).select(`${PUBLIC_PROFILE_FIELDS} resumeUrl`);
+    if (!user) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+    await synchronizeCompletion(user);
+    if (includeSessionCount) {
+      const full = await User.findById(userId).select('-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires');
+      return sanitizeUserForClient(full, { includeSessionCount: true });
+    }
+
+    await user.save({ validateModifiedOnly: true });
+
+    return {
+      activeSessionCount: user.refreshTokens.length,
+    };
+  },
+
+  updateProfile: async (userId, data, options = {}) => {
+    const { existingUser, actorRole } = await resolveActorContext(userId, options);
+    validateRoleSettingsPayload(actorRole, data, existingUser);
+    const safeData = sanitizeProfileUpdate(data);
+    if (data.notificationPreferences !== undefined) {
+      safeData.notificationPreferences = data.notificationPreferences;
+    }
     const allowedFields = [
       'name',
       'headline',
@@ -429,117 +1075,234 @@ export const userService = {
       'certifications',
       'achievements',
       'resumeUrl',
+      'resumeFileId',
+      'collegeIdDocument',
       'portfolioUrl',
       'githubUrl',
       'linkedinUrl',
       'companyProfile',
       'collegeProfile',
+      'openToWorkMessage',
       'notificationPreferences',
       'privacyPreferences',
       'twoFactorEnabled',
     ];
 
     const updateData = {};
-    for (const key of allowedFields) {
+    const fileIdsToDelete = new Set();
+    for (const key of directFields) {
       if (data[key] !== undefined) {
-        updateData[key] = data[key];
+        updateData[key] = typeof data[key] === 'string' && key === 'name' ? data[key].trim() : data[key];
       }
     }
 
-    // Map common aliases from frontend forms
-    if (data.companyProfile && typeof data.companyProfile === 'object') {
-      delete updateData.companyProfile;
-      for (const [subKey, subVal] of Object.entries(data.companyProfile)) {
-        updateData[`companyProfile.${subKey}`] = subVal;
+    if (data.profileIcon === '' || data.profileIcon === null) {
+      updateData.profileIconFileId = null;
+      if (existingUser?.profileIconFileId) {
+        fileIdsToDelete.add(existingUser.profileIconFileId);
+      }
+    }
+
+    if (data.notificationPreferences && typeof data.notificationPreferences === 'object') {
+      for (const [prefKey, prefVal] of Object.entries(data.notificationPreferences)) {
+        updateData[`notificationPreferences.${prefKey}`] = Boolean(prefVal);
+      }
+    }
+
+    if (data.privacyPreferences && typeof data.privacyPreferences === 'object') {
+      for (const [privKey, privVal] of Object.entries(data.privacyPreferences)) {
+        updateData[`privacyPreferences.${privKey}`] = Boolean(privVal);
+      }
+    }
+
+    // Flatten nested groups into dotted updates so omitted sibling values remain intact.
+    for (const field of [
+      'companyProfile',
+      'collegeProfile',
+      'notificationPreferences',
+      'privacyPreferences',
+    ]) {
+      if (safeData[field] && typeof safeData[field] === 'object' && !Array.isArray(safeData[field])) {
+        delete updateData[field];
+        for (const [subKey, subVal] of Object.entries(safeData[field])) {
+          updateData[`${field}.${subKey}`] = subVal;
+        }
       }
     }
 
     if (data.logo !== undefined) {
       updateData['companyProfile.logo'] = data.logo;
       updateData.profileIcon = data.logo;
+      if (data.logo === '' || data.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
+      }
     } else if (data.companyProfile?.logo !== undefined) {
       updateData.profileIcon = data.companyProfile.logo;
+      if (data.companyProfile.logo === '' || data.companyProfile.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
+      }
     }
 
-    const yearVal = data.establishedYear !== undefined ? data.establishedYear : data.establishmentYear;
+    if (data.logoFileId !== undefined) {
+      updateData['companyProfile.logoFileId'] = data.logoFileId;
+      updateData.profileIconFileId = data.logoFileId;
+    }
+
+    if (data.backgroundImage !== undefined) {
+      updateData['companyProfile.backgroundImage'] = data.backgroundImage;
+      if (data.backgroundImage === '' || data.backgroundImage === null) {
+        updateData['companyProfile.backgroundImageFileId'] = null;
+        if (existingUser?.companyProfile?.backgroundImageFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+        }
+      }
+    } else if (
+      data.companyProfile?.backgroundImage === '' ||
+      data.companyProfile?.backgroundImage === null
+    ) {
+      updateData['companyProfile.backgroundImageFileId'] = null;
+      if (existingUser?.companyProfile?.backgroundImageFileId) {
+        fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+      }
+    }
+
+    if (data.backgroundImageFileId !== undefined) {
+      updateData['companyProfile.backgroundImageFileId'] = data.backgroundImageFileId;
+    }
+
+    const yearVal = safeData.establishedYear !== undefined ? safeData.establishedYear : safeData.establishmentYear;
     if (yearVal !== undefined) {
       updateData['companyProfile.establishedYear'] = yearVal ? Number(yearVal) : null;
     }
-    const sizeVal = data.companySize !== undefined ? data.companySize : data.teamSize;
+    const sizeVal = safeData.companySize !== undefined ? safeData.companySize : safeData.teamSize;
     if (sizeVal !== undefined) {
       updateData['companyProfile.companySize'] = sizeVal ? String(sizeVal).trim() : '';
     }
 
-    if (data.github && !updateData.githubUrl) updateData.githubUrl = data.github;
-    if (data.linkedin && !updateData.linkedinUrl) updateData.linkedinUrl = data.linkedin;
-    if (data.department && !updateData.branch) updateData.branch = data.department;
-    if (data.about && !updateData.bio) updateData.bio = data.about;
-    if (data.collegeName && !updateData.college) updateData.college = data.collegeName;
-    if (data.gradYear && !updateData.graduationYear) updateData.graduationYear = Number(data.gradYear);
-
-    // If password change is requested in profile/settings
-    const currentPass = data.currentPassword || data.passwords?.current;
-    const newPass = data.newPassword || data.passwords?.newPass;
-    if (currentPass && newPass) {
-      const user = await User.findById(userId);
-      const matches = await bcrypt.compare(currentPass, user.password);
-      if (!matches) {
-        const error = new Error('Current password is incorrect');
-        error.statusCode = 400;
-        throw error;
-      }
-      if (newPass.length < 6) {
-        const error = new Error('New password must be at least 6 characters');
-        error.statusCode = 400;
-        throw error;
-      }
-      user.password = await bcrypt.hash(newPass, 10);
-      await user.save();
+    if (safeData.github !== undefined && updateData.githubUrl === undefined) updateData.githubUrl = safeData.github;
+    if (safeData.linkedin !== undefined && updateData.linkedinUrl === undefined) updateData.linkedinUrl = safeData.linkedin;
+    if (safeData.department !== undefined && updateData.branch === undefined) updateData.branch = safeData.department;
+    if (safeData.about !== undefined && updateData.bio === undefined) updateData.bio = safeData.about;
+    if (safeData.collegeName !== undefined && updateData.college === undefined) updateData.college = safeData.collegeName;
+    if (safeData.gradYear !== undefined && safeData.gradYear !== '' && updateData.graduationYear === undefined) {
+      updateData.graduationYear = Number(safeData.gradYear);
     }
 
-    // Auto calculate completion percentage
-    let completedPoints = 0;
-    if (updateData.name || data.name) completedPoints += 20;
-    if (updateData.headline || data.headline) completedPoints += 15;
-    if (updateData.bio || data.bio) completedPoints += 15;
-    if ((updateData.skills && updateData.skills.length) || (data.skills && data.skills.length)) completedPoints += 20;
-    if ((updateData.projects && updateData.projects.length) || (data.projects && data.projects.length)) completedPoints += 20;
-    if (updateData.resumeUrl || data.resumeUrl) completedPoints += 10;
-    updateData.completionPercentage = Math.min(100, Math.max(30, completedPoints));
+    const currentProfile = await User.findById(userId).select(`${AUTHENTICATED_PROFILE_FIELDS} isVerified`);
+    if (!currentProfile) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+    const currentProfileData = typeof currentProfile.toObject === 'function'
+      ? currentProfile.toObject()
+      : currentProfile;
+    if (currentProfileData.role === 'college' && currentProfileData.isVerified) {
+      const savedInstitution = String(
+        currentProfileData.collegeProfile?.collegeName || currentProfileData.college || ''
+      ).trim().toLocaleLowerCase();
+      const submittedInstitutions = [
+        safeData.collegeProfile?.collegeName,
+        safeData.college,
+        safeData.collegeName,
+      ].filter((value) => value !== undefined);
+      if (submittedInstitutions.some((value) =>
+        String(value || '').trim().toLocaleLowerCase() !== savedInstitution
+      )) {
+        const error = new Error('Verified institution identity cannot be changed through profile settings.');
+        error.statusCode = 403;
+        throw error;
+      }
+    }
 
-    const updatedUser = await User.findByIdAndUpdate(userId, { $set: updateData }, { new: true }).select(
-      '-password -emailVerificationOtp -passwordResetOtp -refreshTokens'
+    await applyPasswordChangeIfRequested(userId, safeData, existingUser);
+
+    preserveTrustedMetadataForUnchangedItems(updateData, currentProfileData);
+    const resultingProfile = mergeProfileUpdate(currentProfileData, updateData);
+    updateData.completionPercentage = calculateProfileCompletion(resultingProfile);
+
+    const updatedUser = await User.findByIdAndUpdate(
+      userId,
+      { $set: updateData },
+      { new: true, runValidators: true }
+    ).select(
+      AUTHENTICATED_PROFILE_FIELDS
     );
+
+    if (fileIdsToDelete.size > 0 && storageService.isConfigured()) {
+      for (const fileId of fileIdsToDelete) {
+        if (!fileId || typeof fileId !== 'string' || !fileId.trim()) continue;
+        await storageService.deleteSupersededFile({
+          fileId: fileId.trim(),
+          userId: String(userId),
+          context: 'user_profile_media_clear',
+        });
+      }
+    }
 
     return updatedUser;
   },
 
-  updateSettings: async (userId, data) => {
-    const updateData = {};
-    if (data.notificationPreferences) {
-      updateData.notificationPreferences = data.notificationPreferences;
+  updateResume: async (userId, resumeUrl) => {
+    const user = await User.findById(userId).select(AUTHENTICATED_PROFILE_FIELDS);
+    if (!user) return null;
+
+    const currentProfile = typeof user.toObject === 'function' ? user.toObject() : user;
+    const completionPercentage = calculateProfileCompletion({ ...currentProfile, resumeUrl });
+    return User.findByIdAndUpdate(
+      userId,
+      { $set: { resumeUrl, completionPercentage } },
+      { new: true, runValidators: true }
+    ).select(AUTHENTICATED_PROFILE_FIELDS);
+  },
+
+  revokeAllSessions: async (userId, { keepRefreshToken = null } = {}) => {
+    const user = await User.findById(userId);
+    if (!user) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
     }
-    if (data.privacyPreferences) {
-      updateData.privacyPreferences = data.privacyPreferences;
+    const now = new Date();
+    user.refreshTokens = keepRefreshToken
+      ? (user.refreshTokens || []).filter((token) => token.token === keepRefreshToken && token.expiresAt > now)
+      : [];
+    await user.save();
+    return { activeSessionCount: user.refreshTokens.length };
+  },
+
+  updateSettings: async (userId, data, options = {}) => {
+    const { existingUser, actorRole } = await resolveActorContext(userId, options);
+    validateRoleSettingsPayload(actorRole, data, existingUser);
+    const updateData = {};
+    if (data.notificationPreferences && typeof data.notificationPreferences === 'object') {
+      for (const [key, value] of Object.entries(data.notificationPreferences)) updateData[`notificationPreferences.${key}`] = Boolean(value);
+    }
+    if (data.privacyPreferences && typeof data.privacyPreferences === 'object') {
+      for (const [key, value] of Object.entries(data.privacyPreferences)) updateData[`privacyPreferences.${key}`] = Boolean(value);
     }
     if (data.twoFactorEnabled !== undefined) {
       updateData.twoFactorEnabled = data.twoFactorEnabled;
     }
 
-    if (data.newPassword && data.currentPassword) {
-      const user = await User.findById(userId);
-      const matches = await bcrypt.compare(data.currentPassword, user.password);
-      if (!matches) {
-        const error = new Error('Current password is incorrect');
-        error.statusCode = 400;
-        throw error;
-      }
-      user.password = await bcrypt.hash(data.newPassword, 10);
-      await user.save();
-    }
+    await applyPasswordChangeIfRequested(userId, data, existingUser);
 
     const updatedUser = await User.findByIdAndUpdate(userId, { $set: updateData }, { new: true }).select(
-      '-password -emailVerificationOtp -passwordResetOtp'
+      AUTHENTICATED_PROFILE_FIELDS
     );
 
     return updatedUser;
@@ -575,7 +1338,7 @@ export const userService = {
 
     const [users, total] = await Promise.all([
       User.find(filter)
-        .select('-password -emailVerificationOtp -passwordResetOtp')
+        .select(DIRECTORY_PROFILE_FIELDS)
         .sort({ displayOrder: 1, createdAt: 1 })
         .skip(skip)
         .limit(Number(limit)),
@@ -583,7 +1346,7 @@ export const userService = {
     ]);
 
     return {
-      users,
+      users: users.map(sanitizeDirectoryUser),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -592,4 +1355,5 @@ export const userService = {
       },
     };
   },
+
 };

@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Search,
@@ -25,8 +27,11 @@ import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import InternshipCard from "@/features/internships/InternshipCard";
 import { tokenStorage } from "@/services/apiClient";
+import { createPageRequestRegistry } from "@/features/internships/feedUtils.mjs";
 import {
   formatStipend,
+  formatWorkMode,
+  formatLocation,
   mapInternship,
   shuffleInternships,
   deduplicateInternships,
@@ -78,6 +83,7 @@ const EMPTY_FILTERS = {
 };
 
 export default function InternshipsPage() {
+  const router = useRouter();
   const [cards, setCards] = useState([]);
   const [allInternships, setAllInternships] = useState([]);
   const [pagination, setPagination] = useState({
@@ -104,6 +110,8 @@ export default function InternshipsPage() {
 
   const [myActions, setMyActions] = useState([]);
   const [loadingActions, setLoadingActions] = useState(false);
+  const requestedPages = useRef(createPageRequestRegistry());
+  const mounted = useRef(true);
 
   // Reject confirmation dialog for currently saved internships
   const [rejectConfirmCard, setRejectConfirmCard] = useState(null);
@@ -221,6 +229,7 @@ export default function InternshipsPage() {
   }, [searchQuery]);
 
   useEffect(() => {
+    mounted.current = true;
     fetchInternships();
     fetchMyActions();
 
@@ -231,6 +240,11 @@ export default function InternshipsPage() {
         setActiveTab("Saved");
       }
     }
+
+    return () => {
+      mounted.current = false;
+      requestedPages.current.clear();
+    };
   }, [fetchInternships, fetchMyActions]);
 
   // Load next batch when deck is running low
@@ -909,6 +923,7 @@ export default function InternshipsPage() {
                 <div className="flex flex-col items-center gap-1">
                   <button
                     id="action-accept"
+                    data-testid="action-accept"
                     type="button"
                     onClick={() => triggerButtonSwipe("right")}
                     disabled={actionsDisabled}
@@ -919,7 +934,7 @@ export default function InternshipsPage() {
                         : "hover:bg-[#E6F7F3] hover:scale-110 active:scale-95 cursor-pointer"
                     }`}
                   >
-                    <Check className="w-5 h-5 sm:w-5.5 sm:h-5.5" strokeWidth={2.5} />
+                    <Check className="w-6 h-6 stroke-[2.5]" />
                   </button>
                   <span className="text-[11px] sm:text-xs text-gray-500 font-medium">
                     Accept
@@ -991,7 +1006,12 @@ export default function InternshipsPage() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-1">
                           <h3 className="font-bold text-gray-900 text-base truncate">
-                            {intern.role || "Internship"}
+                            <Link
+                              href={`/student/internships/${intern._id}`}
+                              className="hover:text-[#4B9C93] transition-colors"
+                            >
+                              {intern.role || "Internship"}
+                            </Link>
                           </h3>
                           {intern.isVerified && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#4B9C93] bg-[#E6F7F3] px-2 py-0.5 rounded-full">
@@ -1008,12 +1028,14 @@ export default function InternshipsPage() {
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-gray-500 mb-3">
                           <span className="inline-flex items-center gap-1">
                             <Monitor className="w-3.5 h-3.5 text-gray-400" />
-                            {intern.mode || "remote"}
+                            {formatWorkMode(intern.mode)}
                           </span>
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                            {intern.location || "Remote"}
-                          </span>
+                          {formatLocation(intern.location, intern.mode) && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                              {formatLocation(intern.location, intern.mode)}
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1">
                             <Wallet className="w-3.5 h-3.5 text-gray-400" />
                             {formatStipend(intern)}
@@ -1057,10 +1079,10 @@ export default function InternshipsPage() {
                             onClick={() =>
                               handleAcceptFromSaved(intern._id, intern.role)
                             }
-                            className="px-4 py-2 bg-[#4B9C93] text-white text-xs font-semibold rounded-full hover:bg-[#3d867e] active:scale-95 transition-all shadow-sm shadow-[#4B9C93]/20 flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 bg-[#4B9C93] text-white text-xs font-semibold rounded-full hover:bg-[#3d867e] active:scale-95 transition-all shadow-xs shadow-[#4B9C93]/20 flex items-center gap-1.5 cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            Accept / Apply
+                            Accept
                           </button>
                         )}
 
@@ -1148,7 +1170,12 @@ export default function InternshipsPage() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-1">
                           <h3 className="font-bold text-gray-900 text-base truncate">
-                            {intern.role || "Internship"}
+                            <Link
+                              href={`/student/internships/${intern._id}`}
+                              className="hover:text-[#4B9C93] transition-colors"
+                            >
+                              {intern.role || "Internship"}
+                            </Link>
                           </h3>
                           {intern.isVerified && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#4B9C93] bg-[#E6F7F3] px-2 py-0.5 rounded-full">
@@ -1165,12 +1192,14 @@ export default function InternshipsPage() {
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-gray-500 mb-3">
                           <span className="inline-flex items-center gap-1">
                             <Monitor className="w-3.5 h-3.5 text-gray-400" />
-                            {intern.mode || "remote"}
+                            {formatWorkMode(intern.mode)}
                           </span>
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                            {intern.location || "Remote"}
-                          </span>
+                          {formatLocation(intern.location, intern.mode) && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                              {formatLocation(intern.location, intern.mode)}
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1">
                             <Wallet className="w-3.5 h-3.5 text-gray-400" />
                             {formatStipend(intern)}
@@ -1203,7 +1232,7 @@ export default function InternshipsPage() {
                           Accepted / Interested
                         </span>
 
-                        {intern.applicationUrl && (
+                        {intern.applicationUrl ? (
                           <a
                             href={intern.applicationUrl}
                             target="_blank"
@@ -1213,6 +1242,13 @@ export default function InternshipsPage() {
                             <ExternalLink className="w-3.5 h-3.5" />
                             Apply on Portal
                           </a>
+                        ) : (
+                          <Link
+                            href={`/student/internships/${intern._id}`}
+                            className="px-4 py-2 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5 shadow-sm"
+                          >
+                            Apply Now
+                          </Link>
                         )}
                       </div>
                     </motion.div>

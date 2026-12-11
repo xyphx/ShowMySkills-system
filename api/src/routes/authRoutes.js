@@ -3,7 +3,7 @@ import multer from 'multer';
 import { authController } from '../controllers/authController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
 import { authRateLimiter, otpRateLimiter } from '../middleware/security.js';
-import { validateLogin, validateRegister } from '../validators/authValidator.js';
+import { validateLogin, validateProfileUpdate, validateRegister } from '../validators/authValidator.js';
 
 const upload = multer({
   dest: 'uploads/college-ids/',
@@ -202,6 +202,9 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
  */
+router.post('/send-otp', otpRateLimiter, authController.sendOtp);
+router.post('/verify-otp', otpRateLimiter, authController.verifyOtp);
+
 router.post(
   '/register',
   authRateLimiter,
@@ -460,7 +463,7 @@ router.get('/me', authMiddleware, authController.getMe);
  *       401:
  *         description: Unauthorized
  */
-router.put('/me', authMiddleware, authController.updateMe);
+router.put('/me', authMiddleware, validateProfileUpdate, authController.updateMe);
 
 /**
  * @openapi
@@ -510,5 +513,20 @@ router.post('/refresh', authRateLimiter, authController.refresh);
  *         description: Logged out successfully
  */
 router.post('/logout', authController.logout);
+
+/**
+ * @openapi
+ * /api/auth/logout-all:
+ *   post:
+ *     summary: Sign out all active sessions (optionally keeping the current session)
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Authentication
+ *     responses:
+ *       200:
+ *         description: Active sessions revoked successfully
+ */
+router.post('/logout-all', authMiddleware, authController.logoutAll);
 
 export default router;

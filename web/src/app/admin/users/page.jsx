@@ -1,278 +1,761 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
+import { useState, useEffect, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   Users,
   Search,
   SlidersHorizontal,
-  ShieldCheck,
-  CheckCircle,
+  CheckCircle2,
   X,
-  ArrowRight,
-  Filter,
+  GraduationCap,
+  Building2,
+  Shield,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Phone,
+  RefreshCw,
+  Calendar,
 } from "lucide-react";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
-import StudentRoleTag, { STUDENT_ROLE_TAGS } from "@/components/StudentRoleTag";
+import StudentRoleTag, { resolveStudentRoleTag } from "@/components/StudentRoleTag";
 import { adminService } from "@/services/apiClient";
 
-export default function AdminUsersPage() {
-  const [students, setStudents] = useState([]);
+// Account role tabs: strictly All Users, Students, Companies, Admins (No Colleges tab)
+const ROLE_TABS = [
+  { key: "all", label: "All Users", icon: Users },
+  { key: "student", label: "Students", icon: GraduationCap },
+  { key: "company", label: "Companies", icon: Building2 },
+  { key: "admin", label: "Admins", icon: Shield },
+];
+
+const ROLE_BADGES = {
+  student: "bg-[#E6F7F3] text-[#0F5A51] border-[#4B9C93]/40",
+  company: "bg-blue-50 text-blue-700 border-blue-200",
+  college: "bg-amber-50 text-amber-800 border-amber-200",
+  admin: "bg-purple-50 text-purple-700 border-purple-200",
+};
+
+// Simplified student community honor options: Regular Student (default) and Ambassador (primary honor)
+const STUDENT_TAG_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "Regular Student", label: "Regular Students" },
+  { value: "Ambassador", label: "Ambassadors" },
+];
+
+// Reference pass-out years for student filtering
+const GRADUATION_YEAR_OPTIONS = [
+  { value: "all", label: "All Pass-Out Years" },
+  { value: "2028", label: "2028" },
+  { value: "2027", label: "2027" },
+  { value: "2026", label: "2026" },
+  { value: "2025", label: "2025" },
+  { value: "2024", label: "2024" },
+  { value: "missing", label: "Not Specified" },
+];
+
+function AdminUsersContent() {
+  const searchParams = useSearchParams();
+  const roleParam = searchParams.get("role")?.toLowerCase();
+  const initialRole = ["student", "company", "admin"].includes(roleParam) ? roleParam : "all";
+
+  const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedTagFilter, setSelectedTagFilter] = useState("all");
+  const [activeRole, setActiveRole] = useState(initialRole); // "all" | "student" | "company" | "admin"
+
+  // Sync active tab if query parameters change (e.g. from dashboard links or back/forward)
+  useEffect(() => {
+    const currentParam = searchParams.get("role")?.toLowerCase();
+    if (currentParam && ["student", "company", "admin"].includes(currentParam)) {
+      setActiveRole(currentParam);
+      setPage(1);
+    } else if (!currentParam || currentParam === "all") {
+      setActiveRole("all");
+    }
+  }, [searchParams]);
+  const [selectedTagFilter, setSelectedTagFilter] = useState("all"); // "all" | "Regular Student" | "Ambassador"
+  const [selectedYearFilter, setSelectedYearFilter] = useState("all"); // "all" | "2026" | "missing" etc.
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "verified" | "unverified"
   const [searchQuery, setSearchQuery] = useState("");
   const [toastMessage, setToastMessage] = useState("");
+  const [updatingTag, setUpdatingTag] = useState(null);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+  });
+
+  const fetchUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = {
+        page,
+        limit,
+      };
+
+      if (activeRole !== "all") {
+        params.role = activeRole;
+      }
+      // Tag & graduation year filters are only relevant in the Students tab
+      if (activeRole === "student") {
+        if (selectedTagFilter !== "all") {
+          params.roleTag = selectedTagFilter;
+        }
+        if (selectedYearFilter !== "all") {
+          params.graduationYear = selectedYearFilter;
+        }
+      }
+      if (statusFilter !== "all") {
+        params.status = statusFilter;
+      }
+      if (searchQuery.trim()) {
+        params.search = searchQuery.trim();
+      }
+
+      const res = await adminService.getUserDirectory(params);
+      if (res && Array.isArray(res.users)) {
+        const mapped = res.users.map((u, i) => {
+          const role = (u.role || "student").toLowerCase();
+          const isStudent = role === "student";
+          const isCompany = role === "company";
+          const isCollege = role === "college";
+          const isAdmin = role === "admin";
+
+          const isVerified = Boolean(
+            u.emailVerified ||
+            u.collegeIdVerified ||
+            u.companyProfile?.isVerified
+          );
+
+          // Legacy community tags are grouped with Regular Student without changing role/permissions.
+          const displayTag = resolveStudentRoleTag(u.roleTag);
+
+          return {
+            id: u._id || u.id || `user-${i + 1}`,
+            name: u.name || "Unnamed User",
+            email: u.email || "",
+            phone: u.phone || "",
+            role,
+            isStudent,
+            isCompany,
+            isCollege,
+            isAdmin,
+            roleTag: displayTag,
+            headline: u.headline || "",
+            location: u.location || "",
+            twoFactorEnabled: Boolean(u.twoFactorEnabled),
+            emailVerified: Boolean(u.emailVerified),
+            isVerified,
+            avatar:
+              u.profileIcon ||
+              u.companyProfile?.logo ||
+              `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                (isCompany && u.companyProfile?.companyName) || u.name || "User"
+              )}&background=${
+                isStudent ? "4B9C93" : isCompany ? "2563EB" : isCollege ? "D97706" : "7C3AED"
+              }&color=fff&size=180`,
+            score: u.reputationScore ?? u.score ?? 0,
+            joined: u.createdAt
+              ? new Date(u.createdAt).toLocaleDateString("en-US", {
+                  month: "short",
+                  year: "numeric",
+                })
+              : "Recently",
+
+            // Student specific fields
+            college: u.college || "",
+            course: u.course || "",
+            branch: u.branch || "",
+            graduationYear: u.graduationYear || null,
+            collegeIdVerified: Boolean(u.collegeIdVerified),
+
+            // Company specific fields
+            companyName: u.companyProfile?.companyName || "",
+            industry: u.companyProfile?.industryType || "",
+            companySize: u.companyProfile?.companySize || "",
+            website: u.companyProfile?.website || u.collegeProfile?.website || "",
+            companyVerified: Boolean(u.companyProfile?.isVerified),
+
+            // College specific fields (visible when viewing All Users)
+            collegeProfileName: u.collegeProfile?.collegeName || "",
+            collegeType: u.collegeProfile?.collegeType || "",
+            pincode: u.collegeProfile?.pincode || "",
+            placementRate: u.collegeProfile?.placementRate || null,
+          };
+        });
+        setUsers(mapped);
+        if (res.pagination) {
+          setPagination(res.pagination);
+        }
+      }
+    } catch {
+      setUsers([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeRole, selectedTagFilter, selectedYearFilter, statusFilter, searchQuery, page, limit]);
 
   useEffect(() => {
-    let isMounted = true;
-    setLoading(true);
-    adminService.getUsers({ role: "student" }).then((res) => {
-      if (isMounted && res && Array.isArray(res)) {
-        const mapped = res.map((u, i) => ({
-          id: u._id || u.id || i + 1,
-          name: u.name,
-          email: u.email,
-          college: u.college || u.collegeName || "N/A",
-          department: u.branch || u.course || u.department || "General",
-          tag: u.roleTag || "Regular",
-          avatar: u.profileIcon || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.name || "User")}&background=4B9C93&color=fff&size=180`,
-          score: u.reputationScore ?? u.score ?? 0,
-          status: "Active",
-          joined: u.createdAt ? new Date(u.createdAt).toLocaleDateString("en-US", { month: "short", year: "numeric" }) : "Recently",
-        }));
-        setStudents(mapped);
-      }
-      setLoading(false);
-    }).catch(() => {
-      if (isMounted) setLoading(false);
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    fetchUsers();
+  }, [fetchUsers]);
 
-  const tagOptions = Object.keys(STUDENT_ROLE_TAGS);
+  // Handle student community tag change (strictly Regular Student or Ambassador).
+  // The account role is never touched; a failed request restores the previous tag.
+  const handleTagChange = async (studentId, newTag) => {
+    const target = users.find((s) => s.id === studentId);
+    const previousTag = target?.roleTag;
+    if (!target || !previousTag || previousTag === newTag) return;
 
-  const handleTagChange = (studentId, newTag) => {
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          return { ...s, tag: newTag };
-        }
-        return s;
-      })
+    setUpdatingTag(studentId);
+    setUsers((prev) =>
+      prev.map((s) => (s.id === studentId ? { ...s, roleTag: newTag } : s))
     );
-    adminService.updateRoleTag(studentId, newTag);
-    const target = students.find((s) => s.id === studentId);
-    setToastMessage(`Assigned '${newTag}' system tag to ${target?.name || "Student"}`);
-    setTimeout(() => setToastMessage(""), 3500);
+
+    try {
+      const response = await adminService.updateRoleTag(studentId, newTag);
+      const confirmedTag = response?.data?.roleTag || newTag;
+      setUsers((prev) =>
+        prev.map((s) => (s.id === studentId ? { ...s, roleTag: confirmedTag } : s))
+      );
+      setToastMessage(`Assigned '${confirmedTag}' to ${target.name}`);
+      // A filtered view may no longer contain this student after the update.
+      await fetchUsers();
+    } catch {
+      setUsers((prev) =>
+        prev.map((s) => (s.id === studentId ? { ...s, roleTag: previousTag } : s))
+      );
+      setToastMessage("Failed to update student tag");
+    } finally {
+      setUpdatingTag(null);
+      setTimeout(() => setToastMessage(""), 4000);
+    }
   };
 
-  const filtered = students.filter((s) => {
-    if (selectedTagFilter !== "all" && s.tag !== selectedTagFilter) {
-      return false;
-    }
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      s.name.toLowerCase().includes(q) ||
-      s.email.toLowerCase().includes(q) ||
-      s.college.toLowerCase().includes(q) ||
-      s.department.toLowerCase().includes(q) ||
-      s.tag.toLowerCase().includes(q)
-    );
-  });
+  // Reset filters
+  const handleResetFilters = () => {
+    setActiveRole("all");
+    setSelectedTagFilter("all");
+    setSelectedYearFilter("all");
+    setStatusFilter("all");
+    setSearchQuery("");
+    setPage(1);
+  };
+
+  const isStudentTab = activeRole === "student";
 
   return (
     <div className="min-h-screen bg-[#F7F9F9] flex">
       <DashboardSidebar />
 
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col min-h-screen relative pb-12">
+        {/* Header with subtitle removed as requested */}
         <DashboardHeader
           title="Users & Handles"
-          subtitle="Manage student community tags, single-role policy, and platform privileges"
+          subtitle=""
         />
 
-        <main className="flex-1 p-6 sm:p-8 max-w-7xl mx-auto w-full">
-          {/* Header Banner */}
-          <div className="bg-[#181E29] text-white rounded-3xl p-6 sm:p-8 mb-8 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-semibold mb-2">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Admin Tag Governance</span>
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                Student System Role Tags Directory
-              </h2>
-              <p className="text-gray-400 text-xs sm:text-sm mt-1 max-w-xl leading-relaxed">
-                Students drive all platform features. Each student profile has <strong className="text-white">strictly one tag</strong>: Admin, Maintainer, Promoter, Contributor, or Ambassador.
-              </p>
+        <main className="flex-1 p-4 sm:p-8 max-w-7xl mx-auto w-full">
+          {/* Toast Notification */}
+          {toastMessage && (
+            <div className="mb-4 p-3 rounded-2xl bg-emerald-500 text-white text-xs font-bold shadow-md flex items-center justify-between animate-in fade-in">
+              <span>✓ {toastMessage}</span>
+              <button
+                type="button"
+                onClick={() => setToastMessage("")}
+                className="text-white/80 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Account Role Tabs Bar: All Users, Students, Companies, Admins */}
+          <div className="bg-white rounded-2xl p-2 mb-6 border border-gray-100 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
+              {ROLE_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeRole === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      setActiveRole(tab.key);
+                      // Reset student-only filters when leaving Students tab
+                      if (tab.key !== "student") {
+                        setSelectedTagFilter("all");
+                        setSelectedYearFilter("all");
+                      }
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? "bg-[#181E29] text-white shadow-xs"
+                        : "text-gray-600 hover:text-gray-900 hover:bg-gray-50"
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 ${isActive ? "text-[#4B9C93]" : "text-gray-400"}`} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {toastMessage && (
-              <div className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold shadow-md animate-in fade-in">
-                ✓ {toastMessage}
-              </div>
-            )}
-          </div>
-
-          {/* Tag Policy Reference Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 mb-8">
-            {tagOptions.map((tagKey) => {
-              const conf = STUDENT_ROLE_TAGS[tagKey];
-              const count = students.filter((s) => s.tag === tagKey).length;
-              return (
-                <div
-                  key={tagKey}
-                  onClick={() => setSelectedTagFilter(selectedTagFilter === tagKey ? "all" : tagKey)}
-                  className={`bg-white rounded-2xl p-4 border transition-all cursor-pointer shadow-xs ${
-                    selectedTagFilter === tagKey
-                      ? "ring-2 ring-[#4B9C93] border-transparent"
-                      : "border-gray-100 hover:border-gray-200"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <StudentRoleTag tag={tagKey} size="xs" />
-                    <span className="text-lg font-extrabold text-gray-900">{count}</span>
-                  </div>
-                  <div className="text-[11px] text-gray-500 line-clamp-2 leading-relaxed">
-                    {conf.desc}
-                  </div>
-                </div>
-              );
-            })}
+            <button
+              type="button"
+              onClick={fetchUsers}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-50 rounded-xl transition-colors cursor-pointer ml-auto"
+              title="Refresh directory"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-[#4B9C93]" : ""}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
           </div>
 
           {/* Directory Panel */}
           <div className="bg-white rounded-3xl border border-gray-100 shadow-xs overflow-hidden">
             {/* Filter / Search Bar */}
-            <div className="p-6 border-b border-gray-100 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-[#F8FAFC]">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider mr-1">
-                  Tag Filter:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedTagFilter("all")}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                    selectedTagFilter === "all"
-                      ? "bg-[#181E29] text-white shadow-xs"
-                      : "bg-white border border-gray-200 text-gray-600 hover:bg-slate-100"
-                  }`}
-                >
-                  All ({students.length})
-                </button>
-                {tagOptions.map((tagKey) => {
-                  const isSelected = selectedTagFilter === tagKey;
-                  return (
-                    <button
-                      key={tagKey}
-                      type="button"
-                      onClick={() => setSelectedTagFilter(isSelected ? "all" : tagKey)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 bg-white border ${
-                        isSelected
-                          ? "ring-2 ring-[#4B9C93] border-transparent shadow-xs"
-                          : "border-gray-200 hover:border-gray-300"
-                      }`}
-                    >
-                      <StudentRoleTag tag={tagKey} size="xs" />
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="relative w-full md:w-72">
+            <div className="p-4 sm:p-6 border-b border-gray-100 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 bg-[#F8FAFC]">
+              {/* Search Box */}
+              <div className="relative flex-1 max-w-md">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search students, emails, colleges..."
-                  className="w-full pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-[#4B9C93]"
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search by name, email, company, college..."
+                  className="w-full pl-10 pr-9 py-2.5 bg-white border border-gray-200 rounded-xl text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-[#4B9C93] focus:ring-1 focus:ring-[#4B9C93]"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setPage(1);
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Student Community Tag Filter (Visible strictly in Students tab) */}
+                {isStudentTab && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                      Honor:
+                    </span>
+                    <select
+                      value={selectedTagFilter}
+                      onChange={(e) => {
+                        setSelectedTagFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      aria-label="Filter students by community honor"
+                      className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#4B9C93] shadow-2xs cursor-pointer"
+                    >
+                      {STUDENT_TAG_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Pass-Out Year Filter (Visible strictly in Students tab) */}
+                {isStudentTab && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 text-gray-400" />
+                      <span>Pass-out:</span>
+                    </span>
+                    <select
+                      value={selectedYearFilter}
+                      onChange={(e) => {
+                        setSelectedYearFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      aria-label="Filter students by pass-out year"
+                      className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#4B9C93] shadow-2xs cursor-pointer"
+                    >
+                      {GRADUATION_YEAR_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Status Filter */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                    Status:
+                  </span>
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    aria-label="Filter by account status"
+                    className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#4B9C93] shadow-2xs cursor-pointer"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="verified">Verified Only</option>
+                    <option value="unverified">Unverified Only</option>
+                  </select>
+                </div>
+
+                {/* Per Page */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                    Show:
+                  </span>
+                  <select
+                    value={limit}
+                    onChange={(e) => {
+                      setLimit(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    aria-label="Accounts per page"
+                    className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#4B9C93] shadow-2xs cursor-pointer"
+                  >
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                    <option value={50}>50</option>
+                  </select>
+                </div>
+
+                {(searchQuery || statusFilter !== "all" || selectedTagFilter !== "all" || selectedYearFilter !== "all" || activeRole !== "all") && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline cursor-pointer"
+                  >
+                    Reset filters
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Students Table */}
+            {/* Users Directory Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm text-gray-600">
                 <thead className="bg-[#F9FAFB] text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
                   <tr>
-                    <th className="py-3.5 px-6">Student</th>
-                    <th className="py-3.5 px-6">College / Program</th>
-                    <th className="py-3.5 px-6">Current Tag</th>
-                    <th className="py-3.5 px-6">Assign New Tag (Admin Control)</th>
-                    <th className="py-3.5 px-6 text-right">Reputation Score</th>
+                    <th className="py-3.5 px-6">User / Account</th>
+                    <th className="py-3.5 px-6">Account Role</th>
+                    <th className="py-3.5 px-6">Organization / Details</th>
+                    <th className="py-3.5 px-6">Student Community Tag</th>
+                    <th className="py-3.5 px-6 text-right">Status / Joined</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {filtered.length === 0 ? (
+                  {loading ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-gray-400">
-                        No students found.
+                      <td colSpan={5} className="py-12 text-center text-gray-400">
+                        <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#4B9C93]">
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Loading platform accounts...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : users.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-gray-400">
+                        <div className="max-w-sm mx-auto">
+                          <Users className="w-8 h-8 mx-auto text-gray-300 mb-2" />
+                          <p className="font-semibold text-gray-700 text-sm">No accounts found</p>
+                          <p className="text-xs text-gray-400 mt-1">
+                            No users matched the current filters and search criteria.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={handleResetFilters}
+                            className="mt-3 text-xs font-bold text-[#4B9C93] hover:underline cursor-pointer"
+                          >
+                            Reset all filters
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ) : (
-                    filtered.map((st) => (
-                    <tr key={st.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-4 px-6">
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={st.avatar}
-                            alt={st.name}
-                            className="w-10 h-10 rounded-xl object-cover border border-slate-100 shrink-0"
-                          />
-                          <div>
-                            <div className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                              <span>{st.name}</span>
-                              <StudentRoleTag tag={st.tag} size="xs" />
+                    users.map((st) => (
+                      <tr key={st.id} className="hover:bg-slate-50/70 transition-colors">
+                        {/* User Identity */}
+                        <td className="py-4 px-6">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={st.avatar}
+                              alt={st.name}
+                              className="w-10 h-10 rounded-xl object-cover border border-slate-100 shrink-0 bg-slate-50"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-gray-900 text-sm flex items-center gap-2 truncate">
+                                <span>{st.name}</span>
+                              </div>
+                              <div className="text-xs text-gray-500 font-mono truncate">{st.email}</div>
+                              {st.phone ? (
+                                <div className="text-[11px] text-gray-400 flex items-center gap-1 mt-0.5">
+                                  <Phone className="w-3 h-3 text-gray-400" />
+                                  <span>{st.phone}</span>
+                                </div>
+                              ) : null}
                             </div>
-                            <div className="text-xs text-gray-400 font-mono mt-0.5">{st.email}</div>
                           </div>
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="py-4 px-6 text-xs text-gray-600">
-                        <div className="font-semibold text-gray-800">{st.college}</div>
-                        <div className="text-gray-500 text-[11px] mt-0.5">{st.department}</div>
-                      </td>
-
-                      <td className="py-4 px-6">
-                        <StudentRoleTag tag={st.tag} size="sm" />
-                      </td>
-
-                      <td className="py-4 px-6">
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={st.tag}
-                            onChange={(e) => handleTagChange(st.id, e.target.value)}
-                            aria-label={`Assign tag for ${st.name}`}
-                            className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-3 py-1.5 focus:outline-none focus:border-[#4B9C93] focus:ring-1 focus:ring-[#4B9C93] shadow-2xs cursor-pointer"
+                        {/* Account Role Badge (Student, Company, College, Admin) */}
+                        <td className="py-4 px-6">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border capitalize ${
+                              ROLE_BADGES[st.role] || "bg-gray-100 text-gray-700 border-gray-200"
+                            }`}
                           >
-                            {tagOptions.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt} ({STUDENT_ROLE_TAGS[opt]?.desc.split(" ")[0]})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </td>
+                            {st.role === "student" && <GraduationCap className="w-3.5 h-3.5" />}
+                            {st.role === "company" && <Building2 className="w-3.5 h-3.5" />}
+                            {st.role === "admin" && <Shield className="w-3.5 h-3.5" />}
+                            <span>{st.role}</span>
+                          </span>
+                        </td>
 
-                      <td className="py-4 px-6 text-right">
-                        <span className="font-mono font-bold text-xs text-[#0D9488] bg-[#CCFBF1] px-2.5 py-1 rounded-md">
-                          ★ {st.score}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
+                        {/* Role-Specific Details (Missing fields omitted cleanly) */}
+                        <td className="py-4 px-6 text-xs text-gray-600">
+                          {/* Student Details */}
+                          {st.isStudent && (
+                            <div className="space-y-1">
+                              {st.college ? (
+                                <div className="font-semibold text-gray-800">{st.college}</div>
+                              ) : null}
+                              {st.branch || st.course ? (
+                                <div className="text-gray-500 text-[11px]">{st.branch || st.course}</div>
+                              ) : null}
+                              {st.graduationYear ? (
+                                <div className="text-gray-500 text-[11px] font-medium flex items-center gap-1">
+                                  <Calendar className="w-3 h-3 text-gray-400" />
+                                  <span>Pass-out: {st.graduationYear}</span>
+                                </div>
+                              ) : (
+                                <div className="text-gray-400 text-[10px] italic">Pass-out: Not specified</div>
+                              )}
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <span className="font-mono font-bold text-[11px] text-[#0D9488] bg-[#CCFBF1] px-2 py-0.5 rounded-md">
+                                  ★ {st.score}
+                                </span>
+                                {st.collegeIdVerified ? (
+                                  <span className="text-[10px] font-semibold text-[#0F5A51] bg-[#E6F7F3] px-2 py-0.5 rounded-md">
+                                    ID Verified
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Company Details */}
+                          {st.isCompany && (
+                            <div className="space-y-1">
+                              {st.companyName ? (
+                                <div className="font-bold text-gray-900 text-sm">{st.companyName}</div>
+                              ) : null}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {st.industry ? (
+                                  <span className="px-2 py-0.5 bg-gray-100 rounded text-[11px] font-medium text-gray-700">
+                                    {st.industry}
+                                  </span>
+                                ) : null}
+                                {st.companySize ? (
+                                  <span className="text-[11px] text-gray-500">{st.companySize}</span>
+                                ) : null}
+                              </div>
+                              {st.website ? (
+                                <div>
+                                  <a
+                                    href={st.website.startsWith("http") ? st.website : `https://${st.website}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-[#4B9C93] hover:underline inline-flex items-center gap-1 font-medium"
+                                  >
+                                    <span>{st.website.replace(/^https?:\/\/(www\.)?/, "")}</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                </div>
+                              ) : null}
+                              {st.location ? (
+                                <div className="text-[11px] text-gray-400">{st.location}</div>
+                              ) : null}
+                            </div>
+                          )}
+
+                          {/* College Details (if existing in All Users) */}
+                          {st.isCollege && (
+                            <div className="space-y-1">
+                              {st.collegeProfileName ? (
+                                <div className="font-bold text-gray-900">{st.collegeProfileName}</div>
+                              ) : null}
+                              {st.collegeType ? (
+                                <div className="text-gray-500 text-[11px]">{st.collegeType}</div>
+                              ) : null}
+                              {st.website ? (
+                                <div>
+                                  <a
+                                    href={st.website.startsWith("http") ? st.website : `https://${st.website}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-amber-700 hover:underline inline-flex items-center gap-1 font-medium"
+                                  >
+                                    <span>{st.website.replace(/^https?:\/\/(www\.)?/, "")}</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                </div>
+                              ) : null}
+                            </div>
+                          )}
+
+                          {/* Admin Details */}
+                          {st.isAdmin && (
+                            <div className="space-y-1">
+                              <div className="font-semibold text-gray-800">
+                                {st.headline || "Platform Administrator"}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {st.twoFactorEnabled ? (
+                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                                    2FA Active
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-gray-400">Standard Auth</span>
+                                )}
+                                <span className="text-[10px] font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md">
+                                  Core Privileges
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Student Community Tag Governance (Regular Student or Ambassador strictly) */}
+                        <td className="py-4 px-6">
+                          {st.isStudent ? (
+                            <div className="flex items-center gap-2">
+                              <StudentRoleTag tag={st.roleTag} size="xs" />
+                              <select
+                                value={st.roleTag}
+                                onChange={(e) => handleTagChange(st.id, e.target.value)}
+                                disabled={updatingTag === st.id}
+                                aria-label={`Assign honor for ${st.name}`}
+                                className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-[#4B9C93] focus:ring-1 focus:ring-[#4B9C93] shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <option value="Regular Student">Regular Student</option>
+                                <option value="Ambassador">Ambassador</option>
+                              </select>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-gray-400 font-medium italic">
+                              Not applicable
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Status & Joined Date */}
+                        <td className="py-4 px-6 text-right">
+                          <div>
+                            {st.isVerified ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Verified</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-600">
+                                <span>Active</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-gray-400 mt-1">Joined {st.joined}</div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
               </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="p-4 sm:p-6 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-4 bg-white">
+              <div className="text-xs text-gray-500">
+                {pagination.total > 0 ? (
+                  <span>
+                    Showing{" "}
+                    <strong className="text-gray-900">
+                      {(pagination.page - 1) * pagination.limit + 1}
+                    </strong>{" "}
+                    to{" "}
+                    <strong className="text-gray-900">
+                      {Math.min(pagination.page * pagination.limit, pagination.total)}
+                    </strong>{" "}
+                    of <strong className="text-gray-900">{pagination.total}</strong> platform accounts
+                  </span>
+                ) : (
+                  <span>0 accounts found</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={pagination.page <= 1 || loading}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Previous</span>
+                </button>
+
+                <span className="text-xs font-bold text-gray-700 px-2">
+                  Page {pagination.page} of {pagination.totalPages}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                  disabled={pagination.page >= pagination.totalPages || loading}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         </main>
       </div>
     </div>
+  );
+}
+
+export default function AdminUsersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#F7F9F9] flex items-center justify-center p-8 text-sm font-semibold text-gray-500">
+          Loading user directory...
+        </div>
+      }
+    >
+      <AdminUsersContent />
+    </Suspense>
   );
 }

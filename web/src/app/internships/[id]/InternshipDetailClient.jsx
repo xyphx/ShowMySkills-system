@@ -24,31 +24,9 @@ import {
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import CompanyLogo from "@/components/CompanyLogo";
+import StudentApplicationPortal from "@/components/StudentApplicationPortal";
 import { internshipService, applicationService } from "@/services/apiClient";
-
-function formatStipend(item) {
-  if (!item) return "Unpaid";
-  if (
-    item.compensationType === "unpaid" ||
-    item.stipend === "Unpaid" ||
-    item.stipendText === "Unpaid"
-  ) {
-    return "Unpaid";
-  }
-  const min = item.stipendMin;
-  const max = item.stipendMax;
-  if (min != null && max != null && (min > 0 || max > 0)) {
-    return `₹${Number(min).toLocaleString("en-IN")} - ₹${Number(max).toLocaleString("en-IN")}/mo`;
-  } else if (min != null && min > 0) {
-    return `₹${Number(min).toLocaleString("en-IN")}/mo`;
-  } else if (max != null && max > 0) {
-    return `₹${Number(max).toLocaleString("en-IN")}/mo`;
-  }
-  if (item.stipendText) return item.stipendText;
-  if (item.stipend) return item.stipend;
-  if (item.compensationType === "flexible") return "Flexible";
-  return "Unpaid";
-}
+import { formatStipend, formatWorkMode, formatLocation, normalizeOptionalText } from "@/lib/internshipDeck";
 
 export default function InternshipDetailClient({ id: propId }) {
   const routeParams = useParams();
@@ -59,8 +37,6 @@ export default function InternshipDetailClient({ id: propId }) {
   const [error, setError] = useState(null);
   const [alreadyApplied, setAlreadyApplied] = useState(false);
   const [applicationStatus, setApplicationStatus] = useState(null);
-  const [applying, setApplying] = useState(false);
-  const [applyNotes, setApplyNotes] = useState("");
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
@@ -121,19 +97,10 @@ export default function InternshipDetailClient({ id: propId }) {
     };
   }, [internshipId]);
 
-  const handleApply = async () => {
-    if (!internshipId) return;
-    setApplying(true);
-    try {
-      await internshipService.apply(internshipId, applyNotes);
-      setAlreadyApplied(true);
-      setShowApplyModal(false);
-      showToast("Application submitted successfully!");
-    } catch (err) {
-      showToast(err.message || "Failed to submit application.");
-    } finally {
-      setApplying(false);
-    }
+  const handleApplicationSubmitted = (createdApp) => {
+    setAlreadyApplied(true);
+    setApplicationStatus(createdApp?.status || "applied");
+    showToast("Application submitted successfully!");
   };
 
   const handleBookmark = async () => {
@@ -302,14 +269,18 @@ export default function InternshipDetailClient({ id: propId }) {
 
                       <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 pt-1">
                         <span className="flex items-center gap-1.5">
-                          <MapPin className="w-4 h-4 text-slate-400" />
-                          {internship.location || "Remote"}
+                          <Monitor className="w-4 h-4 text-slate-400" />
+                          {formatWorkMode(internship.mode)}
                         </span>
-                        <span>•</span>
-                        <span className="flex items-center gap-1.5">
-                          <Monitor className="w-4 h-4 text-slate-400 capitalize" />
-                          {internship.mode || "remote"}
-                        </span>
+                        {formatLocation(internship.location, internship.mode) && (
+                          <>
+                            <span>•</span>
+                            <span className="flex items-center gap-1.5">
+                              <MapPin className="w-4 h-4 text-slate-400" />
+                              {formatLocation(internship.location, internship.mode)}
+                            </span>
+                          </>
+                        )}
                         <span>•</span>
                         <span className="flex items-center gap-1.5">
                           <Clock className="w-4 h-4 text-slate-400" />
@@ -325,6 +296,11 @@ export default function InternshipDetailClient({ id: propId }) {
                       <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                         Applied {applicationStatus ? `(${applicationStatus})` : ""}
+                      </div>
+                    ) : internship.status && internship.status !== "active" ? (
+                      <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold">
+                        <AlertCircle className="w-4 h-4 text-slate-500" />
+                        Applications Closed
                       </div>
                     ) : internship.applicationUrl ? (
                       <a
@@ -368,9 +344,9 @@ export default function InternshipDetailClient({ id: propId }) {
                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                       Work Modality
                     </p>
-                    <p className="text-sm font-extrabold text-slate-800 mt-0.5 capitalize flex items-center gap-1">
+                    <p className="text-sm font-extrabold text-slate-800 mt-0.5 flex items-center gap-1">
                       <Monitor className="w-3.5 h-3.5 text-[#4B9C93]" />
-                      {internship.mode || "Remote"}
+                      {formatWorkMode(internship.mode)}
                     </p>
                   </div>
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
@@ -406,7 +382,7 @@ export default function InternshipDetailClient({ id: propId }) {
                       About the Role
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
-                      {internship.description || "No detailed description provided for this opening."}
+                      {normalizeOptionalText(internship.description) || "No detailed description provided for this opening."}
                     </p>
                   </div>
 
@@ -476,7 +452,9 @@ export default function InternshipDetailClient({ id: propId }) {
                       />
                       <div>
                         <h4 className="font-bold text-sm text-slate-900">{internship.company}</h4>
-                        <p className="text-xs text-slate-500">{internship.location || "Headquarters"}</p>
+                        {formatLocation(internship.location, internship.mode) && (
+                          <p className="text-xs text-slate-500">{formatLocation(internship.location, internship.mode)}</p>
+                        )}
                       </div>
                     </div>
 
@@ -496,8 +474,12 @@ export default function InternshipDetailClient({ id: propId }) {
                           Application Active
                         </div>
                         <p className="text-emerald-700">
-                          You have submitted your profile for this opportunity. Track progress on your Applications dashboard.
+                          You have submitted your application for this opportunity. Track progress on your Applications dashboard.
                         </p>
+                      </div>
+                    ) : internship.status && internship.status !== "active" ? (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                        This internship posting is currently closed and no longer accepting applications.
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -540,61 +522,13 @@ export default function InternshipDetailClient({ id: propId }) {
           )}
         </div>
 
-        {/* Apply Notes Modal */}
-        {showApplyModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
-            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
-              <div className="space-y-1">
-                <h3 className="font-bold text-slate-900 text-base">
-                  Apply for {internship?.role}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Your ShowMySkills verified profile, skills, and portfolio will be submitted to {internship?.company}.
-                </p>
-              </div>
-
-              <div>
-                <label htmlFor="apply-notes" className="text-xs font-semibold text-slate-700 block mb-1">
-                  Add a note or cover letter (Optional)
-                </label>
-                <textarea
-                  id="apply-notes"
-                  rows={3}
-                  value={applyNotes}
-                  onChange={(e) => setApplyNotes(e.target.value)}
-                  placeholder="Introduce yourself or highlight relevant projects..."
-                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowApplyModal(false)}
-                  disabled={applying}
-                  className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleApply}
-                  disabled={applying}
-                  className="px-5 py-2 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold rounded-xl transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {applying ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-                      Submitting...
-                    </>
-                  ) : (
-                    "Confirm Application"
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Multi-Step Student Application Portal */}
+        <StudentApplicationPortal
+          internship={internship}
+          isOpen={showApplyModal}
+          onClose={() => setShowApplyModal(false)}
+          onSubmitted={handleApplicationSubmitted}
+        />
       </main>
     </div>
   );

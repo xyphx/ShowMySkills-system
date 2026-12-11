@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import Internship from '../models/Internship.js';
 import Application from '../models/Application.js';
 import InternshipAction from '../models/InternshipAction.js';
+import User from '../models/User.js';
+import {
+  normalizeAndValidateQuestions,
+  cloneQuestionList,
+} from '../utils/applicationQuestions.js';
 
 export const getInternships = async (query) => {
   const page = Math.max(1, Number(query.page) || 1);
@@ -120,6 +125,44 @@ export const getInternshipById = async (id) => {
   return internship;
 };
 
+export const getCompanyDefaultQuestions = async (companyUserId) => {
+  if (!companyUserId) return [];
+  const company = await User.findById(companyUserId).select('role companyProfile.defaultApplicationQuestions');
+  if (!company || company.role !== 'company') {
+    const error = new Error('Forbidden: Only company accounts can manage default application questions');
+    error.statusCode = 403;
+    throw error;
+  }
+  return cloneQuestionList(company.companyProfile?.defaultApplicationQuestions || []);
+};
+
+export const updateCompanyDefaultQuestions = async (companyUserId, rawQuestions) => {
+  const validatedQuestions = normalizeAndValidateQuestions(rawQuestions);
+
+  const company = await User.findById(companyUserId);
+  if (!company) {
+    const error = new Error('Company account not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  if (company.role !== 'company') {
+    const error = new Error('Forbidden: Only company accounts can manage default application questions');
+    error.statusCode = 403;
+    throw error;
+  }
+
+  // Updating defaults affects ONLY future postings unless a posting explicitly reloads them.
+  const updated = await User.findByIdAndUpdate(
+    companyUserId,
+    { $set: { 'companyProfile.defaultApplicationQuestions': validatedQuestions } },
+    { new: true }
+  ).select('companyProfile.defaultApplicationQuestions');
+
+  return cloneQuestionList(
+    updated?.companyProfile?.defaultApplicationQuestions ?? validatedQuestions
+  );
+};
+
 export const createInternship = async (data, userId = null) => {
   const payload = { ...data };
   if (typeof payload.department === 'string') {
@@ -127,6 +170,22 @@ export const createInternship = async (data, userId = null) => {
   }
   if (typeof payload.track === 'string') {
     payload.track = payload.track.trim();
+  }
+
+  if (payload.applicationQuestions !== undefined) {
+    payload.applicationQuestions = normalizeAndValidateQuestions(payload.applicationQuestions);
+    payload.usesCompanyDefaultQuestions = Boolean(payload.usesCompanyDefaultQuestions ?? false);
+  } else {
+    let inheritedQuestions = [];
+    const isFindByIdMocked = User.findById !== mongoose.Model.findById;
+    if (userId && (mongoose.connection?.readyState === 1 || isFindByIdMocked)) {
+      const companyUser = await User.findById(userId);
+      inheritedQuestions = cloneQuestionList(
+        companyUser?.companyProfile?.defaultApplicationQuestions || []
+      );
+    }
+    payload.applicationQuestions = inheritedQuestions;
+    payload.usesCompanyDefaultQuestions = true;
   }
 
   const newInternship = await Internship.create({
@@ -144,6 +203,14 @@ export const updateInternship = async (id, data) => {
   }
   if (typeof updatePayload.track === 'string') {
     updatePayload.track = updatePayload.track.trim();
+  }
+  if (updatePayload.applicationQuestions !== undefined) {
+    updatePayload.applicationQuestions = normalizeAndValidateQuestions(
+      updatePayload.applicationQuestions
+    );
+    if (updatePayload.usesCompanyDefaultQuestions === undefined) {
+      updatePayload.usesCompanyDefaultQuestions = false;
+    }
   }
 
   const updated = await Internship.findByIdAndUpdate(id, { $set: updatePayload }, { new: true });

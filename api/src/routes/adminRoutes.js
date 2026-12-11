@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { adminController } from '../controllers/adminController.js';
+import { planController } from '../controllers/planController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
 
 const requireAdmin = (req, res, next) => {
@@ -64,8 +65,8 @@ router.get('/overview', adminController.getOverview);
  * @openapi
  * /api/admin/users:
  *   get:
- *     summary: Manage platform users with role tag filtering
- *     description: Paginated directory of platform accounts with role tag filtering and search.
+ *     summary: Manage platform users across all account roles with filtering
+ *     description: Paginated directory of platform accounts across selectable roles (students, companies, admins) with community tag, pass-out year, status, and search filters. College accounts remain visible under All Users but are not a separate category.
  *     security:
  *       - bearerAuth: []
  *     tags:
@@ -75,20 +76,30 @@ router.get('/overview', adminController.getOverview);
  *         name: search
  *         schema:
  *           type: string
- *         description: Search by name, email, college, or branch
- *       - in: query
- *         name: roleTag
- *         schema:
- *           type: string
- *           enum: [All, Admin, Maintainer, Promoter, Contributor, Ambassador, Regular]
- *         description: Filter students by badge role tag
+ *         description: Search by name, email, phone, company, or college
  *       - in: query
  *         name: role
  *         schema:
  *           type: string
- *           enum: [student, company, college, admin]
- *           default: 'student'
- *         description: Account role type
+ *           enum: [all, student, company, admin]
+ *         description: Selectable account role filter (omit or 'all' for every account, including legacy college accounts)
+ *       - in: query
+ *         name: roleTag
+ *         schema:
+ *           type: string
+ *           enum: [All, Regular Student, Ambassador]
+ *         description: Filter students by community honor tag
+ *       - in: query
+ *         name: graduationYear
+ *         schema:
+ *           type: string
+ *         description: Filter students by pass-out / graduation year (e.g. 2025, 2026, or 'missing')
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [all, verified, unverified]
+ *         description: Filter accounts by verification status
  *       - in: query
  *         name: page
  *         schema:
@@ -123,8 +134,8 @@ router.get('/users', adminController.getUsers);
  * @openapi
  * /api/admin/users/{id}/role-tag:
  *   put:
- *     summary: Assign platform community role tag
- *     description: Assign special honors/status tag (Maintainer, Admin, Promoter, Contributor, Ambassador, Regular) to a student profile.
+ *     summary: Assign student community honor tag
+ *     description: Assign community honor tag (Ambassador or Regular Student) to a student profile. Admin is an account role, not a community tag.
  *     security:
  *       - bearerAuth: []
  *     tags:
@@ -147,11 +158,11 @@ router.get('/users', adminController.getUsers);
  *             properties:
  *               roleTag:
  *                 type: string
- *                 enum: [Admin, Maintainer, Promoter, Contributor, Ambassador, Regular]
- *                 example: 'Maintainer'
+ *                 enum: [Regular Student, Ambassador]
+ *                 example: 'Ambassador'
  *     responses:
  *       200:
- *         description: User role tag updated successfully
+ *         description: Student community tag updated successfully
  *         content:
  *           application/json:
  *             schema:
@@ -162,7 +173,7 @@ router.get('/users', adminController.getUsers);
  *                   example: true
  *                 message:
  *                   type: string
- *                   example: 'Student role tag updated to Maintainer'
+ *                   example: 'Student community tag updated to Ambassador'
  *                 data:
  *                   $ref: '#/components/schemas/User'
  *       400:
@@ -361,5 +372,73 @@ router.put('/verifications/:id', adminController.reviewVerification);
  *                         type: object
  */
 router.get('/analytics', adminController.getAnalytics);
+
+/**
+ * @openapi
+ * /api/admin/plans:
+ *   get:
+ *     summary: Retrieve all platform subscription plans for configuration
+ *     tags:
+ *       - Admin Portal
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: All student and company subscription plans
+ */
+router.get('/plans', planController.getAllAdminPlans);
+
+/**
+ * @openapi
+ * /api/admin/plans/{id}:
+ *   put:
+ *     summary: Update an existing subscription plan
+ *     tags:
+ *       - Admin Portal
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Plan updated successfully
+ */
+router.put('/plans/:id', planController.updatePlan);
+
+/**
+ * @openapi
+ * /api/admin/plans/reset:
+ *   post:
+ *     summary: Reset all plans to system default configuration
+ *     tags:
+ *       - Admin Portal
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Plans reset to default
+ */
+
+router.post('/plans/reset', planController.resetPlans);
+
+/**
+ * @openapi
+ * /api/admin/tickets:
+ *   get:
+ *     summary: List customer and user support tickets with status filter and search
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Admin Portal
+ */
+router.get('/tickets', adminController.getTickets);
+router.get('/tickets/:id', adminController.getTicketById);
+router.put('/tickets/:id', adminController.updateTicket);
+router.put('/tickets/:id/status', adminController.updateTicket);
+router.post('/tickets/:id/reply', adminController.replyTicket);
 
 export default router;

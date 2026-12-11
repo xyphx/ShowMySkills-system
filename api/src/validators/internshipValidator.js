@@ -4,7 +4,7 @@
  */
 
 export const validateInternshipPayload = (req, res, next) => {
-  const { department, track, mode, location, duration, skills, compensationType, stipendMin, stipendMax } = req.body;
+  const { department, track, mode, location, duration, skills, compensationType, payPeriod, stipendMode, stipendMin, stipendMax } = req.body;
   const isCreatePayload = req.method === 'POST' && req.body.role !== undefined;
 
   // 1. Department validation
@@ -114,48 +114,96 @@ export const validateInternshipPayload = (req, res, next) => {
   }
 
   // 6. Compensation validation
-  if (isCreatePayload || compensationType !== undefined || stipendMin !== undefined || stipendMax !== undefined) {
-    const compType = String(compensationType || 'paid').toLowerCase();
+  if (isCreatePayload || compensationType !== undefined || payPeriod !== undefined || stipendMode !== undefined || stipendMin !== undefined || stipendMax !== undefined) {
+    const compType = String(compensationType || 'paid').trim().toLowerCase();
 
     if (compType === 'paid') {
-      const min = stipendMin !== undefined && stipendMin !== null && stipendMin !== '' ? Number(stipendMin) : NaN;
-      const max = stipendMax !== undefined && stipendMax !== null && stipendMax !== '' ? Number(stipendMax) : NaN;
-
-      if (!Number.isFinite(min) || !Number.isFinite(max)) {
-        return res.status(400).json({
-          success: false,
-          message: 'Minimum and maximum monthly stipend amounts are required for Paid internships',
-        });
+      // Pay period validation
+      let normalizedPayPeriod = 'monthly';
+      if (payPeriod !== undefined && payPeriod !== null && String(payPeriod).trim() !== '') {
+        const rawPeriod = String(payPeriod).trim().toLowerCase();
+        if (rawPeriod === 'monthly' || rawPeriod === 'month') {
+          normalizedPayPeriod = 'monthly';
+        } else if (rawPeriod === 'daily' || rawPeriod === 'day') {
+          normalizedPayPeriod = 'daily';
+        } else if (rawPeriod === 'hourly' || rawPeriod === 'hour') {
+          normalizedPayPeriod = 'hourly';
+        } else if (rawPeriod === 'total' || rawPeriod === 'total for the internship') {
+          normalizedPayPeriod = 'total';
+        } else {
+          return res.status(400).json({
+            success: false,
+            message: 'Pay period must be monthly, daily, hourly, or total',
+          });
+        }
       }
+      req.body.payPeriod = normalizedPayPeriod;
 
-      if (min < 0 || max < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'Stipend amounts cannot be negative',
-        });
+      // Omitted mode remains a range for older API clients that send both values.
+      const modeValue = stipendMode === undefined ? 'range' : String(stipendMode).trim().toLowerCase();
+      if (!['fixed', 'range'].includes(modeValue)) {
+        return res.status(400).json({ success: false, message: 'Stipend mode must be fixed or range' });
       }
-
-      if (max <= min) {
-        return res.status(400).json({
-          success: false,
-          message: 'Maximum stipend must be greater than minimum stipend',
-        });
+      const hasMin = stipendMin !== undefined && stipendMin !== null && stipendMin !== '';
+      const hasMax = stipendMax !== undefined && stipendMax !== null && stipendMax !== '';
+      const isValidAmount = (value) => typeof value === 'number'
+        ? Number.isFinite(value)
+        : typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim());
+      const min = hasMin ? Number(stipendMin) : NaN;
+      const max = hasMax ? Number(stipendMax) : NaN;
+      if (!hasMin || !isValidAmount(stipendMin) || (modeValue === 'range' && (!hasMax || !isValidAmount(stipendMax)))) {
+        return res.status(400).json({ success: false, message: modeValue === 'fixed' ? 'A valid stipend amount is required for Paid internships' : 'Minimum and maximum monthly stipend amounts are required for Paid internships' });
       }
-
+      if (modeValue === 'fixed' && hasMax) {
+        return res.status(400).json({ success: false, message: 'Fixed stipend cannot include a maximum stipend value' });
+      }
+      if (modeValue === 'range' && !hasMax) {
+        return res.status(400).json({ success: false, message: 'Range stipend requires both minimum and maximum amounts' });
+      }
+      const savedMax = modeValue === 'fixed' ? min : max;
+      if (min < 0 || savedMax < 0) {
+        return res.status(400).json({ success: false, message: 'Stipend amounts cannot be negative' });
+      }
+      if (modeValue === 'range' && min > max) {
+        return res.status(400).json({ success: false, message: 'Minimum stipend cannot exceed maximum stipend' });
+      }
       req.body.compensationType = 'paid';
+      req.body.stipendMode = modeValue;
       req.body.stipendMin = min;
-      req.body.stipendMax = max;
-      const formatted = `₹${min.toLocaleString('en-IN')} - ₹${max.toLocaleString('en-IN')} / month`;
+      req.body.stipendMax = savedMax;
+
+      const payPeriodSuffix = {
+        monthly: ' / month',
+        daily: ' / day',
+        hourly: ' / hour',
+        total: ' total',
+      }[normalizedPayPeriod] || ' / month';
+
+      const isFixed = modeValue === 'fixed' || min === savedMax;
+      const formatted = isFixed
+        ? `₹${min.toLocaleString('en-IN')}${payPeriodSuffix}`
+        : `₹${min.toLocaleString('en-IN')}–₹${savedMax.toLocaleString('en-IN')}${payPeriodSuffix}`;
       req.body.stipendText = formatted;
       req.body.stipend = formatted;
     } else if (compType === 'unpaid') {
       req.body.compensationType = 'unpaid';
+      req.body.payPeriod = null;
+      req.body.stipendMode = null;
       req.body.stipendMin = 0;
       req.body.stipendMax = 0;
       req.body.stipendText = 'Unpaid';
       req.body.stipend = 'Unpaid';
+    } else if (compType === 'skill-based') {
+      req.body.compensationType = 'skill-based';
+      req.body.payPeriod = null;
+      req.body.stipendMode = null;
+      req.body.stipendMin = 0;
+      req.body.stipendMax = 0;
+      req.body.stipendText = 'Skill-based';
+      req.body.stipend = 'Skill-based';
     } else if (compType === 'flexible') {
       req.body.compensationType = 'flexible';
+      req.body.payPeriod = null;
       const hasMin = stipendMin !== undefined && stipendMin !== null && stipendMin !== '';
       const hasMax = stipendMax !== undefined && stipendMax !== null && stipendMax !== '';
 
@@ -196,7 +244,7 @@ export const validateInternshipPayload = (req, res, next) => {
         req.body.stipend = 'Flexible';
       }
     } else {
-      return res.status(400).json({ success: false, message: 'Compensation type must be paid, unpaid, or flexible' });
+      return res.status(400).json({ success: false, message: 'Compensation type must be paid, unpaid, skill-based, or flexible' });
     }
   }
 

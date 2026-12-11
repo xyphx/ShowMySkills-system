@@ -21,7 +21,10 @@ import {
 
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
-import StudentRoleTag, { STUDENT_ROLE_TAGS } from "@/components/StudentRoleTag";
+import StudentRoleTag, {
+  STUDENT_ROLE_TAGS,
+  resolveStudentRoleTag,
+} from "@/components/StudentRoleTag";
 import { peopleService, apiRequest } from "@/services/apiClient";
 
 export default function StudentPeoplePage() {
@@ -64,7 +67,7 @@ export default function StudentPeoplePage() {
           return {
             id: u._id || u.id || i + 1,
             name: u.name,
-            tag: u.roleTag || "Student",
+            tag: u.roleTag ? resolveStudentRoleTag(u.roleTag) : null,
             role: u.headline || "Student Developer",
             college: u.college || "",
             department: u.branch || u.course || "",
@@ -577,18 +580,18 @@ export default function StudentPeoplePage() {
 
             {/* Modal Body */}
             <div className="py-6 space-y-6">
-              {/* System Platform Role */}
+              {/* Student Community Tag */}
               {selectedCandidate.tag && (
                 <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <StudentRoleTag tag={selectedCandidate.tag} size="md" />
                     <div>
                       <div className="text-xs font-bold text-gray-900 flex items-center gap-1.5">
-                        <span>Platform Role:</span>
+                        <span>Community Tag:</span>
                         <span className="text-[#0D9488] font-extrabold">{selectedCandidate.tag}</span>
                       </div>
                       <div className="text-[11px] text-gray-500 mt-0.5">
-                        {STUDENT_ROLE_TAGS[selectedCandidate.tag]?.desc || "Assigned system role"}
+                        {STUDENT_ROLE_TAGS[resolveStudentRoleTag(selectedCandidate.tag)]?.desc || "Assigned community tag"}
                       </div>
                     </div>
                   </div>

@@ -39,6 +39,10 @@ const verificationRequestSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    docFileId: {
+      type: String,
+      default: '',
+    },
     notes: {
       type: String,
       default: '',

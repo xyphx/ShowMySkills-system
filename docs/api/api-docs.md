@@ -124,8 +124,8 @@ Most endpoints require authentication using a JSON Web Token (JWT).
 | Method | Path | Summary | Auth |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/admin/overview` | Platform KPI metrics and recent student registrations | Admin JWT |
-| `GET` | `/api/admin/users` | Manage users with role tag filtering | Admin JWT |
-| `PUT` | `/api/admin/users/{id}/role-tag` | Assign role tag (Maintainer, Ambassador, Contributor) | Admin JWT |
+| `GET` | `/api/admin/users` | Manage users by role, community tag, pass-out year, status, and search | Admin JWT |
+| `PUT` | `/api/admin/users/{id}/role-tag` | Assign student community tag (Regular Student or Ambassador) | Admin JWT |
 | `PUT` | `/api/admin/internships/{id}/moderate`| Approve, suspend, or feature internship on Launchpad | Admin JWT |
 | `GET` | `/api/admin/verifications` | List pending and audited college ID requests | Admin JWT |
 | `PUT` | `/api/admin/verifications/{id}` | Approve or reject verification request | Admin JWT |

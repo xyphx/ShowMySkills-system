@@ -515,11 +515,13 @@ export const adminApplicationService = {
         dob: application.dob,
         password: hashedPassword,
         role: 'admin',
+        roleTag: null,
         emailVerified: true,
         profileIcon: application.photoUrl, // Public profile icon attached with consent
       });
     } else {
       user.role = 'admin';
+      user.roleTag = null;
       user.profileIcon = application.photoUrl;
       if (application.dob) user.dob = application.dob;
       await user.save();

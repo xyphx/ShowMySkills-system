@@ -1,15 +1,17 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
+import { calculateProfileCompletion } from '../api/src/services/userService.js';
 
-test('Backend Architecture: Student Role Tags match UI specifications', () => {
-  const allowedStudentTags = ['Admin', 'Maintainer', 'Promoter', 'Contributor', 'Ambassador', 'Regular'];
-  
-  assert.ok(allowedStudentTags.includes('Maintainer'));
-  assert.ok(allowedStudentTags.includes('Admin'));
-  assert.ok(allowedStudentTags.includes('Promoter'));
-  assert.ok(allowedStudentTags.includes('Contributor'));
+test('Backend Architecture: Student community tags match UI specifications', () => {
+  const allowedStudentTags = ['Regular Student', 'Ambassador'];
+
+  assert.ok(allowedStudentTags.includes('Regular Student'));
   assert.ok(allowedStudentTags.includes('Ambassador'));
-  assert.strictEqual(allowedStudentTags.length, 6);
+  assert.ok(!allowedStudentTags.includes('Admin'));
+  assert.ok(!allowedStudentTags.includes('Maintainer'));
+  assert.ok(!allowedStudentTags.includes('Promoter'));
+  assert.ok(!allowedStudentTags.includes('Contributor'));
+  assert.strictEqual(allowedStudentTags.length, 2);
 });
 
 test('Backend Architecture: Application ATS Candidate Status Transitions', () => {
@@ -32,33 +34,27 @@ test('Backend Architecture: Application ATS Candidate Status Transitions', () =>
 });
 
 test('Backend Architecture: Profile Completion Percentage Calculator', () => {
-  const calculateCompletion = (profile) => {
-    let score = 0;
-    if (profile.name) score += 20;
-    if (profile.headline) score += 15;
-    if (profile.bio) score += 15;
-    if (profile.skills && profile.skills.length > 0) score += 20;
-    if (profile.projects && profile.projects.length > 0) score += 20;
-    if (profile.resumeUrl) score += 10;
-    return Math.min(100, Math.max(30, score));
-  };
-
   const fullProfile = {
+    role: 'student',
     name: 'Candidate User',
     headline: 'Frontend Engineer',
     bio: 'Passionate builder',
-    skills: ['React', 'Next.js'],
+    location: 'Bengaluru',
+    profileIcon: '/uploads/avatars/candidate.png',
+    college: 'Example University',
+    course: 'B.Tech',
+    branch: 'Computer Science',
+    graduationYear: 2027,
+    skills: [{ name: 'React' }, { name: 'Next.js' }],
     projects: [{ title: 'CampusHub' }],
     resumeUrl: 'https://example.com/resume.pdf',
+    githubUrl: 'https://github.com/candidate',
+    certifications: [{ name: 'Cloud Fundamentals' }],
   };
 
-  assert.strictEqual(calculateCompletion(fullProfile), 100);
-
-  const partialProfile = {
-    name: 'New Student',
-  };
-
-  assert.strictEqual(calculateCompletion(partialProfile), 30); // minimum baseline
+  assert.strictEqual(calculateProfileCompletion(fullProfile), 100);
+  assert.strictEqual(calculateProfileCompletion({ name: 'New Student' }), 10);
+  assert.strictEqual(calculateProfileCompletion({}), 0);
 });
 
 test('Backend Architecture: Internship Filter Query Builder', () => {
@@ -150,7 +146,7 @@ test('Backend Monitoring: Real-time Telemetry Service & Snapshot Computation', a
 });
 
 test('JWT Security: Access token and refresh token generation and payload structure', async () => {
-  const jwt = (await import('../api/node_modules/jsonwebtoken/index.js')).default;
+  const jwt = (await import('jsonwebtoken')).default;
   const secret = 'test_secret_for_tokens_2026';
   const refreshSecret = `${secret}_refresh_showmyskills_secret`;
 
@@ -158,7 +154,7 @@ test('JWT Security: Access token and refresh token generation and payload struct
     _id: '67bb8e7d206f4a38b9c1d001',
     email: 'user@example.edu',
     role: 'student',
-    roleTag: 'Maintainer',
+    roleTag: 'Regular Student',
   };
 
   const accessToken = jwt.sign(
@@ -203,7 +199,7 @@ test('JWT Security: Access token and refresh token generation and payload struct
 });
 
 test('JWT Security: TokenExpiredError is properly identified for auto-refresh', async () => {
-  const jwt = (await import('../api/node_modules/jsonwebtoken/index.js')).default;
+  const jwt = (await import('jsonwebtoken')).default;
   const secret = 'test_secret_for_tokens_2026';
 
   // Issue expired token (-1s)

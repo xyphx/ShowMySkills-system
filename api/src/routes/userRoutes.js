@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { userController } from '../controllers/userController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
+import { validateProfileUpdate } from '../validators/authValidator.js';
 
 const router = Router();
 
@@ -9,7 +10,7 @@ const router = Router();
  * /api/users:
  *   get:
  *     summary: Discover and search people / campus student directory
- *     description: Search and filter platform talent by keyword, college/university, platform role tag (Maintainer, Ambassador, Contributor), and specific skill.
+ *     description: Search and filter platform talent by keyword, college/university, student community tag (Regular Student or Ambassador), and specific skill.
  *     tags:
  *       - Users & Directory
  *     parameters:
@@ -22,8 +23,8 @@ const router = Router();
  *         name: roleTag
  *         schema:
  *           type: string
- *           enum: [Admin, Maintainer, Promoter, Contributor, Ambassador, Regular]
- *         description: Filter students by verified community role tag
+ *           enum: [Regular Student, Ambassador]
+ *         description: Filter students by supported community tag
  *       - in: query
  *         name: college
  *         schema:
@@ -65,6 +66,10 @@ const router = Router();
  *                   $ref: '#/components/schemas/Pagination'
  */
 router.get('/', userController.getUsers);
+
+// Private college roster: email and verification status are not exposed by
+// the unauthenticated public directory route above.
+router.get('/college/students', authMiddleware, userController.getCollegeStudents);
 
 /**
  * @openapi
@@ -146,7 +151,7 @@ router.get('/', userController.getUsers);
  *       401:
  *         description: Unauthorized - Bearer token required
  */
-router.put('/profile', authMiddleware, userController.updateProfile);
+router.put('/profile', authMiddleware, validateProfileUpdate, userController.updateProfile);
 
 /**
  * @openapi

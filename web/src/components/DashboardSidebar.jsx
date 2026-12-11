@@ -19,8 +19,11 @@ import {
   GraduationCap,
   Building2,
   Award,
+  ShieldCheck,
+  LifeBuoy,
 } from "lucide-react";
 import { useSidebar } from "@/context/SidebarContext";
+import { getUserRole, useAuth } from "@/hooks/useAuth";
 
 /**
  * DashboardSidebar — Dynamic multi-role sidebar for ShowMySkills.
@@ -29,9 +32,10 @@ import { useSidebar } from "@/context/SidebarContext";
 export default function DashboardSidebar() {
   const pathname = usePathname() || "";
   const { isOpen, closeSidebar } = useSidebar();
+  const { user, authResolved, hasSession } = useAuth();
 
   // Determine current active role from route path
-  const role = pathname.startsWith("/company")
+  const routeRole = pathname.startsWith("/company")
     ? "company"
     : pathname.startsWith("/admin")
     ? "admin"
@@ -39,7 +43,11 @@ export default function DashboardSidebar() {
     ? "college"
     : pathname.startsWith("/student")
     ? "student"
-    : "guest";
+    : null;
+  const userRole = getUserRole(user);
+  const role = authResolved && !hasSession
+    ? "guest"
+    : userRole || routeRole;
 
   // Top navigation items per role
   let topNavItems = [];
@@ -88,13 +96,16 @@ export default function DashboardSidebar() {
       { label: "Users & Handles", href: "/admin/users", icon: Users },
       { label: "Internships", href: "/admin/internships", icon: Briefcase },
       { label: "Verifications", href: "/admin/verifications", icon: CheckCircle },
+      { label: "Plans", href: "/admin/plans", icon: Award },
+      { label: "Tickets", href: "/admin/tickets", icon: LifeBuoy },
+      { label: "Admin Access", href: "/admin/applications", icon: ShieldCheck },
       { label: "Analytics", href: "/admin/analytics", icon: BarChart3 },
     ];
     bottomNavItems = [
       { label: "About Us", href: "/about", icon: Info },
       { label: "Settings", href: "/settings", icon: Settings },
     ];
-  } else {
+  } else if (role === "student") {
     // Default: Student Portal
     topNavItems = [
       { label: "Internships", href: "/student/internships", icon: Briefcase },
@@ -179,7 +190,7 @@ export default function DashboardSidebar() {
           <span className="text-2xl font-extrabold text-white tracking-tight leading-tight">
             ShowMySkills
           </span>
-          {role !== "student" && (
+          {role && role !== "student" && (
             <span className="mt-1 px-2.5 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded-full bg-white/20 text-white">
               {role}
             </span>
@@ -248,15 +259,6 @@ export default function DashboardSidebar() {
               >
                 View Students
               </Link>
-            </div>
-          ) : role === "admin" ? (
-            <div className="my-2 bg-white/15 rounded-xl p-3 text-center border border-white/20">
-              <p className="text-[11px] font-bold text-white mb-0.5">
-                Platform Master
-              </p>
-              <p className="text-[9.5px] text-white/80 leading-tight">
-                All handles & verifications operational
-              </p>
             </div>
           ) : null}
 

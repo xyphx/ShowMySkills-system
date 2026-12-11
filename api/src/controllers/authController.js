@@ -11,6 +11,26 @@ export const authController = {
     }
   },
 
+  sendOtp: async (req, res, next) => {
+    try {
+      const { email } = req.body;
+      const result = await userService.sendSignupOtp(email);
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  verifyOtp: async (req, res, next) => {
+    try {
+      const { email, otp } = req.body;
+      const result = await userService.verifySignupOtp(email, otp);
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
   register: async (req, res, next) => {
     try {
       const newUser = await userService.createUser({
@@ -69,7 +89,7 @@ export const authController = {
 
   getMe: async (req, res, next) => {
     try {
-      const user = await userService.getUserById(req.user.id);
+      const user = await userService.getCurrentUserById(req.user.id);
       res.json({ success: true, data: user });
     } catch (error) {
       next(error);
@@ -78,7 +98,9 @@ export const authController = {
 
   updateMe: async (req, res, next) => {
     try {
-      const updatedUser = await userService.updateProfile(req.user.id, req.body);
+      const updatedUser = await userService.updateProfile(req.user.id, req.body, {
+        actorRole: req.user?.role,
+      });
       res.json({
         success: true,
         message: 'Profile updated successfully',
@@ -119,6 +141,26 @@ export const authController = {
       res.json({
         success: true,
         message: 'Logged out successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  logoutAll: async (req, res, next) => {
+    try {
+      const currentRefreshToken =
+        req.body?.currentRefreshToken || req.headers['x-refresh-token'] || null;
+      const keepCurrent = Boolean(req.body?.keepCurrent && currentRefreshToken);
+      const data = await userService.revokeAllSessions(req.user.id, {
+        keepRefreshToken: keepCurrent ? currentRefreshToken : null,
+      });
+      res.json({
+        success: true,
+        message: keepCurrent
+          ? 'All other active sessions have been signed out.'
+          : 'All active sessions have been signed out.',
+        data,
       });
     } catch (error) {
       next(error);

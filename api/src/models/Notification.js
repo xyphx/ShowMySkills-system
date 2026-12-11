@@ -26,7 +26,14 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['application', 'message', 'verification', 'profile_view', 'system'],
+      enum: [
+        'application',
+        'message',
+        'verification',
+        'profile_view',
+        'system',
+        'support_reply',
+      ],
       default: 'system',
     },
     link: {

@@ -30,7 +30,14 @@ import {
 } from "lucide-react";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
+import CompanyQuestionBuilder from "@/components/CompanyQuestionBuilder";
 import { internshipService, authService, uploadService } from "@/services/apiClient";
+import { formatStipend } from "@/lib/internshipDeck";
+import {
+  cloneQuestionsForEditor,
+  validateQuestionEditorList,
+  sanitizeQuestionsForSave,
+} from "@/features/applications/applicationQuestionsHelper.mjs";
 
 const PREDEFINED_DEPARTMENTS = [
   "Engineering",
@@ -64,12 +71,12 @@ const parseDuration = (rawDuration) => {
   if (PRESET_DURATIONS.includes(trimmed)) {
     return { choice: trimmed, customVal: "", customUnit: "Months" };
   }
-  const match = trimmed.match(/^(\d+)\s*(weeks?|months?)/i);
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s+(weeks?|months?)$/i);
   if (match) {
     const unit = match[2].toLowerCase().startsWith("week") ? "Weeks" : "Months";
     return { choice: "custom", customVal: match[1], customUnit: unit };
   }
-  return { choice: "custom", customVal: trimmed.replace(/\D/g, "") || "", customUnit: "Months" };
+  return { choice: "custom", customVal: "", customUnit: "Months" };
 };
 
 export default function CompanyInternshipsPage() {
@@ -109,11 +116,15 @@ export default function CompanyInternshipsPage() {
     customDurationUnit: "Months",
     skills: "",
     compensationType: "paid",
+    payPeriod: "monthly",
+    stipendMode: "range",
     stipendMin: "",
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
+    applicationQuestions: [],
     saving: false,
     errors: {},
   });
@@ -135,13 +146,27 @@ export default function CompanyInternshipsPage() {
     customDurationUnit: "Months",
     skills: "",
     compensationType: "paid",
+    payPeriod: "monthly",
+    stipendMode: "range",
     stipendMin: "",
     stipendMax: "",
     description: "",
     posterImage: "",
+    posterImageFileId: "",
     posterUploading: false,
+    applicationQuestions: [],
     saving: false,
     errors: {},
+  });
+
+  // Company Default Application Questions state & modal
+  const [companyDefaultQuestions, setCompanyDefaultQuestions] = useState([]);
+  const [defaultQuestionsModal, setDefaultQuestionsModal] = useState({
+    isOpen: false,
+    questions: [],
+    saving: false,
+    errors: {},
+    submitError: "",
   });
 
   const [toastMessage, setToastMessage] = useState("");
@@ -184,6 +209,21 @@ export default function CompanyInternshipsPage() {
         setCurrentUser(user);
         if (user && user.role === "company") {
           fetchCompanyPostings(user);
+          internshipService
+            .getDefaultQuestions()
+            .then((qs) => {
+              if (isMounted && Array.isArray(qs)) {
+                setCompanyDefaultQuestions(qs);
+              } else if (
+                isMounted &&
+                Array.isArray(user?.companyProfile?.defaultApplicationQuestions)
+              ) {
+                setCompanyDefaultQuestions(
+                  user.companyProfile.defaultApplicationQuestions
+                );
+              }
+            })
+            .catch(() => {});
         } else {
           setLoading(false);
         }
@@ -337,11 +377,15 @@ export default function CompanyInternshipsPage() {
       customDurationUnit: parsedDur.customUnit,
       skills: Array.isArray(internship.skills) ? internship.skills.join(", ") : "",
       compensationType: compType,
+      payPeriod: internship.payPeriod || "monthly",
+      stipendMode: internship.stipendMode || "range",
       stipendMin: internship.stipendMin != null && internship.stipendMin > 0 ? String(internship.stipendMin) : "",
       stipendMax: internship.stipendMax != null && internship.stipendMax > 0 ? String(internship.stipendMax) : "",
       description: internship.description || "",
       posterImage: internship.posterImage || "",
+      posterImageFileId: internship.posterImageFileId || "",
       posterUploading: false,
+      applicationQuestions: cloneQuestionsForEditor(internship.applicationQuestions || []),
       saving: false,
       errors: {},
     });
@@ -381,7 +425,7 @@ export default function CompanyInternshipsPage() {
       errors.duration = "Duration is required";
     } else if (formState.durationChoice === "custom") {
       const val = Number(formState.customDurationValue);
-      if (!formState.customDurationValue.toString().trim() || Number.isNaN(val) || val <= 0) {
+      if (!formState.customDurationValue.toString().trim() || !Number.isFinite(val) || val <= 0) {
         errors.duration = "Please enter a positive duration value (e.g. 10 Weeks or 4 Months)";
       }
     }
@@ -399,13 +443,12 @@ export default function CompanyInternshipsPage() {
     if (formState.compensationType === "paid") {
       const min = formState.stipendMin !== "" ? Number(formState.stipendMin) : NaN;
       const max = formState.stipendMax !== "" ? Number(formState.stipendMax) : NaN;
-
-      if (Number.isNaN(min) || Number.isNaN(max)) {
-        errors.stipend = "Both minimum and maximum monthly stipend amounts are required for Paid internships";
-      } else if (min < 0 || max < 0) {
+      if (!Number.isFinite(min) || (formState.stipendMode === "range" && !Number.isFinite(max))) {
+        errors.stipend = formState.stipendMode === "fixed" ? "A valid stipend amount is required" : "Both minimum and maximum stipend amounts are required for Paid internships";
+      } else if (min < 0 || (formState.stipendMode === "range" && max < 0)) {
         errors.stipend = "Stipend amounts cannot be negative";
-      } else if (max <= min) {
-        errors.stipend = "Maximum stipend must be greater than minimum stipend";
+      } else if (formState.stipendMode === "range" && min > max) {
+        errors.stipend = "Minimum stipend cannot exceed maximum stipend";
       }
     } else if (formState.compensationType === "flexible") {
       const hasMin = formState.stipendMin !== "" && formState.stipendMin !== null;
@@ -421,6 +464,11 @@ export default function CompanyInternshipsPage() {
           errors.stipend = "Maximum stipend must be greater than minimum stipend";
         }
       }
+    }
+
+    const qValidation = validateQuestionEditorList(formState.applicationQuestions || []);
+    if (!qValidation.isValid) {
+      errors.questions = qValidation.errors;
     }
 
     return { errors, isValid: Object.keys(errors).length === 0 };
@@ -456,28 +504,51 @@ export default function CompanyInternshipsPage() {
       skills: skillsArray,
       description: formState.description.trim(),
       compensationType: formState.compensationType,
+      payPeriod: formState.compensationType === "paid" ? (formState.payPeriod || "monthly") : null,
+      stipendMode: formState.stipendMode,
       posterImage: formState.posterImage || "",
+      posterImageFileId: formState.posterImage ? formState.posterImageFileId || "" : "",
+      applicationQuestions: sanitizeQuestionsForSave(formState.applicationQuestions || []),
     };
 
     if (formState.compensationType === "paid") {
       const min = Number(formState.stipendMin);
       const max = Number(formState.stipendMax);
+      const period = formState.payPeriod || "monthly";
+      const payPeriodSuffix = {
+        monthly: " / month",
+        daily: " / day",
+        hourly: " / hour",
+        total: " total",
+      }[period] || " / month";
+
       payload.stipendMin = min;
-      payload.stipendMax = max;
-      payload.stipendText = `₹${min.toLocaleString("en-IN")} - ₹${max.toLocaleString("en-IN")} / month`;
+      if (formState.stipendMode === "range") payload.stipendMax = max;
+      const isFixed = formState.stipendMode === "fixed" || min === max;
+      payload.stipendText = isFixed
+        ? `₹${min.toLocaleString("en-IN")}${payPeriodSuffix}`
+        : `₹${min.toLocaleString("en-IN")}–₹${max.toLocaleString("en-IN")}${payPeriodSuffix}`;
       payload.stipend = payload.stipendText;
     } else if (formState.compensationType === "unpaid") {
+      payload.payPeriod = null;
       payload.stipendMin = 0;
       payload.stipendMax = 0;
       payload.stipendText = "Unpaid";
       payload.stipend = "Unpaid";
+    } else if (formState.compensationType === "skill-based") {
+      payload.payPeriod = null;
+      payload.stipendMin = 0;
+      payload.stipendMax = 0;
+      payload.stipendText = "Skill-based";
+      payload.stipend = "Skill-based";
     } else if (formState.compensationType === "flexible") {
+      payload.payPeriod = null;
       if (formState.stipendMin !== "" && formState.stipendMax !== "") {
         const min = Number(formState.stipendMin);
         const max = Number(formState.stipendMax);
         payload.stipendMin = min;
         payload.stipendMax = max;
-        payload.stipendText = `₹${min.toLocaleString("en-IN")} - ₹${max.toLocaleString("en-IN")} / month (Flexible)`;
+        payload.stipendText = `₹${min.toLocaleString("en-IN")}–₹${max.toLocaleString("en-IN")} / month (Flexible)`;
         payload.stipend = payload.stipendText;
       } else {
         payload.stipendMin = 0;
@@ -495,7 +566,7 @@ export default function CompanyInternshipsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(file.type)) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       alert("Invalid format. Please upload JPEG, PNG, or WebP.");
       return;
     }
@@ -514,10 +585,12 @@ export default function CompanyInternshipsPage() {
     try {
       const res = await uploadService.uploadInternshipPoster(file);
       const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || res?.fileId || "";
       if (url) {
         setModalState((prev) => ({
           ...prev,
           posterImage: url,
+          posterImageFileId: fileId,
           posterUploading: false,
         }));
       } else {
@@ -604,11 +677,15 @@ export default function CompanyInternshipsPage() {
         customDurationUnit: "Months",
         skills: "",
         compensationType: "paid",
+        payPeriod: "monthly",
+        stipendMode: "range",
         stipendMin: "",
         stipendMax: "",
         description: "",
         posterImage: "",
+        posterImageFileId: "",
         posterUploading: false,
+        applicationQuestions: [],
         saving: false,
         errors: {},
       });
@@ -621,20 +698,94 @@ export default function CompanyInternshipsPage() {
     }
   };
 
+  const handleOpenCreate = () => {
+    setCreateModal({
+      isOpen: true,
+      role: "",
+      department: "Engineering",
+      track: "Development",
+      customDepartment: "",
+      customTrack: "",
+      isCustomDepartment: false,
+      isCustomTrack: false,
+      mode: "remote",
+      location: "",
+      durationChoice: "",
+      customDurationValue: "",
+      customDurationUnit: "Months",
+      skills: "",
+      compensationType: "paid",
+      payPeriod: "monthly",
+      stipendMode: "range",
+      stipendMin: "",
+      stipendMax: "",
+      description: "",
+      posterImage: "",
+      posterImageFileId: "",
+      posterUploading: false,
+      applicationQuestions: cloneQuestionsForEditor(companyDefaultQuestions),
+      saving: false,
+      errors: {},
+    });
+  };
+
+  const handleOpenDefaultQuestions = () => {
+    setDefaultQuestionsModal({
+      isOpen: true,
+      questions: cloneQuestionsForEditor(companyDefaultQuestions),
+      saving: false,
+      errors: {},
+      submitError: "",
+    });
+  };
+
+  const handleSaveDefaultQuestions = async (e) => {
+    e.preventDefault();
+    const qValidation = validateQuestionEditorList(defaultQuestionsModal.questions);
+    if (!qValidation.isValid) {
+      setDefaultQuestionsModal((prev) => ({
+        ...prev,
+        errors: qValidation.errors,
+        submitError: "Please fix the highlighted question fields.",
+      }));
+      return;
+    }
+
+    setDefaultQuestionsModal((prev) => ({
+      ...prev,
+      saving: true,
+      errors: {},
+      submitError: "",
+    }));
+
+    try {
+      const sanitized = sanitizeQuestionsForSave(defaultQuestionsModal.questions);
+      const res = await internshipService.updateDefaultQuestions(sanitized);
+      const savedList = Array.isArray(res?.data) ? res.data : sanitized;
+      setCompanyDefaultQuestions(savedList);
+      setDefaultQuestionsModal({
+        isOpen: false,
+        questions: [],
+        saving: false,
+        errors: {},
+        submitError: "",
+      });
+      showToast(
+        "Default application questions saved! Future postings will inherit these questions."
+      );
+    } catch (err) {
+      setDefaultQuestionsModal((prev) => ({
+        ...prev,
+        saving: false,
+        submitError:
+          err?.message || "Failed to save default application questions.",
+      }));
+    }
+  };
+
   // Format Display Stipend for company management list
   const formatCardStipend = (item) => {
-    if (item.compensationType === "unpaid" || item.stipend === "Unpaid" || item.stipendText === "Unpaid") {
-      return "Unpaid";
-    }
-    const min = item.stipendMin;
-    const max = item.stipendMax;
-    if (min != null && max != null && (min > 0 || max > 0)) {
-      return `₹${Number(min).toLocaleString("en-IN")} - ₹${Number(max).toLocaleString("en-IN")}/mo`;
-    }
-    if (item.stipendText) return item.stipendText;
-    if (item.stipend) return item.stipend;
-    if (item.compensationType === "flexible") return "Flexible";
-    return "Unpaid";
+    return formatStipend(item);
   };
 
   const activeCount = internships.filter((i) => i.status === "active").length;
@@ -731,12 +882,21 @@ export default function CompanyInternshipsPage() {
             </div>
           )}
 
-          {/* Main Posting Action */}
-          <div className="flex items-center justify-end">
+          {/* Main Posting Actions */}
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <button
+              id="company-default-questions-btn"
+              type="button"
+              onClick={handleOpenDefaultQuestions}
+              className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold shadow-2xs transition-all cursor-pointer"
+            >
+              <Layers className="w-4 h-4 text-[#4B9C93]" />
+              <span>Default Application Questions ({companyDefaultQuestions.length})</span>
+            </button>
             <button
               id="company-new-posting-btn"
               type="button"
-              onClick={() => setCreateModal((prev) => ({ ...prev, isOpen: true }))}
+              onClick={handleOpenCreate}
               className="inline-flex items-center gap-2 bg-[#4B9C93] hover:bg-[#3d867e] text-white px-5 py-2.5 rounded-full text-sm font-bold shadow-sm hover:shadow-md transition-all cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
@@ -851,7 +1011,7 @@ export default function CompanyInternshipsPage() {
                 </button>
               ) : (
                 <button
-                  onClick={() => setCreateModal((prev) => ({ ...prev, isOpen: true }))}
+                  onClick={handleOpenCreate}
                   className="inline-block mt-2 px-4 py-2 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                 >
                   Create First Opening
@@ -1400,7 +1560,8 @@ export default function CompanyInternshipsPage() {
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
-                        min="1"
+                        step="any"
+                        min="0"
                         placeholder="Value (e.g. 10)"
                         value={editModal.customDurationValue}
                         onChange={(e) =>
@@ -1444,7 +1605,7 @@ export default function CompanyInternshipsPage() {
                   {[
                     { id: "paid", label: "Paid" },
                     { id: "unpaid", label: "Unpaid" },
-                    { id: "flexible", label: "Flexible" },
+                    { id: "skill-based", label: "Skill-based" },
                   ].map((type) => (
                     <button
                       key={type.id}
@@ -1469,40 +1630,83 @@ export default function CompanyInternshipsPage() {
 
                 {/* Paid: Required Min and Max */}
                 {editModal.compensationType === "paid" && (
-                  <div className="pt-2">
-                    <p className="text-[11px] text-slate-500 mb-1.5">
-                      Monthly Stipend Range (₹) *
-                    </p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Min amount (e.g. 15000)"
-                          value={editModal.stipendMin}
-                          onChange={(e) =>
-                            setEditModal((prev) => ({
-                              ...prev,
-                              stipendMin: e.target.value,
-                            }))
-                          }
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
-                        />
-                      </div>
-                      <div>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Max amount (e.g. 25000)"
-                          value={editModal.stipendMax}
-                          onChange={(e) =>
-                            setEditModal((prev) => ({
-                              ...prev,
-                              stipendMax: e.target.value,
-                            }))
-                          }
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
-                        />
+                  <div className="pt-2 space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Pay Period *</label>
+                      <select
+                        value={editModal.payPeriod || "monthly"}
+                        onChange={(e) =>
+                          setEditModal((prev) => ({
+                            ...prev,
+                            payPeriod: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                      >
+                        <option value="monthly">Monthly</option>
+                        <option value="daily">Daily</option>
+                        <option value="hourly">Hourly</option>
+                        <option value="total">Total for the internship</option>
+                      </select>
+                    </div>
+
+                    <div className="flex gap-3 text-[11px] text-slate-600">
+                      {["fixed", "range"].map((mode) => (
+                        <label key={mode} className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="edit-stipend-mode"
+                            checked={editModal.stipendMode === mode}
+                            onChange={() =>
+                              setEditModal((prev) => ({
+                                ...prev,
+                                stipendMode: mode,
+                                stipendMax: mode === "fixed" ? "" : prev.stipendMax,
+                              }))
+                            }
+                          />
+                          {mode === "fixed" ? "Fixed amount" : "Range"}
+                        </label>
+                      ))}
+                    </div>
+
+                    <div>
+                      <p className="text-[11px] text-slate-500 mb-1.5">
+                        {editModal.payPeriod === "daily" ? "Daily" : editModal.payPeriod === "hourly" ? "Hourly" : editModal.payPeriod === "total" ? "Total" : "Monthly"} Stipend {editModal.stipendMode === "range" ? "Range (₹) *" : "(₹) *"}
+                      </p>
+                      <div className={`grid ${editModal.stipendMode === "fixed" ? "grid-cols-1" : "grid-cols-2"} gap-3`}>
+                        <div>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder={editModal.stipendMode === "fixed" ? "Amount (e.g. 15000)" : "Min amount (e.g. 15000)"}
+                            value={editModal.stipendMin}
+                            onChange={(e) =>
+                              setEditModal((prev) => ({
+                                ...prev,
+                                stipendMin: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                          />
+                        </div>
+                        {editModal.stipendMode === "range" && (
+                          <div>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Max amount (e.g. 25000)"
+                              value={editModal.stipendMax}
+                              onChange={(e) =>
+                                setEditModal((prev) => ({
+                                  ...prev,
+                                  stipendMax: e.target.value,
+                                }))
+                              }
+                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1514,6 +1718,7 @@ export default function CompanyInternshipsPage() {
                     This internship is Unpaid. No monetary stipend amount will be saved.
                   </p>
                 )}
+                {editModal.compensationType === "skill-based" && <p className="text-[11px] text-slate-500 italic pt-1">Skill-based compensation. No monetary stipend amount will be saved.</p>}
 
                 {/* Flexible: Optional Range */}
                 {editModal.compensationType === "flexible" && (
@@ -1600,7 +1805,7 @@ export default function CompanyInternshipsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        setEditModal((prev) => ({ ...prev, posterImage: "" }))
+                        setEditModal((prev) => ({ ...prev, posterImage: "", posterImageFileId: "" }))
                       }
                       className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-900 text-white text-xs cursor-pointer"
                       title="Remove Poster"
@@ -1660,6 +1865,30 @@ export default function CompanyInternshipsPage() {
                   placeholder="Describe internship responsibilities, mentorship structure, and project goals..."
                 />
               </div>
+
+              {/* Posting-Specific Application Questions */}
+              <CompanyQuestionBuilder
+                title="Posting Application Questions"
+                description="Customize the questions applicants answer for this role. Changes only apply when you save this posting."
+                questions={editModal.applicationQuestions || []}
+                errors={editModal.errors?.questions || {}}
+                showLoadDefaults={true}
+                defaultsCount={companyDefaultQuestions.length}
+                onLoadDefaults={() =>
+                  setEditModal((prev) => ({
+                    ...prev,
+                    applicationQuestions: cloneQuestionsForEditor(companyDefaultQuestions),
+                    errors: { ...prev.errors, questions: {} },
+                  }))
+                }
+                onChange={(nextQs) =>
+                  setEditModal((prev) => ({
+                    ...prev,
+                    applicationQuestions: nextQs,
+                    errors: { ...prev.errors, questions: {} },
+                  }))
+                }
+              />
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
@@ -1924,7 +2153,8 @@ export default function CompanyInternshipsPage() {
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
-                        min="1"
+                        step="any"
+                        min="0"
                         placeholder="Value (e.g. 10)"
                         value={createModal.customDurationValue}
                         onChange={(e) =>
@@ -1968,7 +2198,7 @@ export default function CompanyInternshipsPage() {
                   {[
                     { id: "paid", label: "Paid" },
                     { id: "unpaid", label: "Unpaid" },
-                    { id: "flexible", label: "Flexible" },
+                    { id: "skill-based", label: "Skill-based" },
                   ].map((type) => (
                     <button
                       key={type.id}
@@ -1993,40 +2223,83 @@ export default function CompanyInternshipsPage() {
 
                 {/* Paid: Required Min and Max */}
                 {createModal.compensationType === "paid" && (
-                  <div className="pt-2">
-                    <p className="text-[11px] text-slate-500 mb-1.5">
-                      Monthly Stipend Range (₹) *
-                    </p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Min amount (e.g. 15000)"
-                          value={createModal.stipendMin}
-                          onChange={(e) =>
-                            setCreateModal((prev) => ({
-                              ...prev,
-                              stipendMin: e.target.value,
-                            }))
-                          }
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
-                        />
-                      </div>
-                      <div>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Max amount (e.g. 25000)"
-                          value={createModal.stipendMax}
-                          onChange={(e) =>
-                            setCreateModal((prev) => ({
-                              ...prev,
-                              stipendMax: e.target.value,
-                            }))
-                          }
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
-                        />
+                  <div className="pt-2 space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">Pay Period *</label>
+                      <select
+                        value={createModal.payPeriod || "monthly"}
+                        onChange={(e) =>
+                          setCreateModal((prev) => ({
+                            ...prev,
+                            payPeriod: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                      >
+                        <option value="monthly">Monthly</option>
+                        <option value="daily">Daily</option>
+                        <option value="hourly">Hourly</option>
+                        <option value="total">Total for the internship</option>
+                      </select>
+                    </div>
+
+                    <div className="flex gap-3 text-[11px] text-slate-600">
+                      {["fixed", "range"].map((mode) => (
+                        <label key={mode} className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="create-stipend-mode"
+                            checked={createModal.stipendMode === mode}
+                            onChange={() =>
+                              setCreateModal((prev) => ({
+                                ...prev,
+                                stipendMode: mode,
+                                stipendMax: mode === "fixed" ? "" : prev.stipendMax,
+                              }))
+                            }
+                          />
+                          {mode === "fixed" ? "Fixed amount" : "Range"}
+                        </label>
+                      ))}
+                    </div>
+
+                    <div>
+                      <p className="text-[11px] text-slate-500 mb-1.5">
+                        {createModal.payPeriod === "daily" ? "Daily" : createModal.payPeriod === "hourly" ? "Hourly" : createModal.payPeriod === "total" ? "Total" : "Monthly"} Stipend {createModal.stipendMode === "range" ? "Range (₹) *" : "(₹) *"}
+                      </p>
+                      <div className={`grid ${createModal.stipendMode === "fixed" ? "grid-cols-1" : "grid-cols-2"} gap-3`}>
+                        <div>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder={createModal.stipendMode === "fixed" ? "Amount (e.g. 15000)" : "Min amount (e.g. 15000)"}
+                            value={createModal.stipendMin}
+                            onChange={(e) =>
+                              setCreateModal((prev) => ({
+                                ...prev,
+                                stipendMin: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                          />
+                        </div>
+                        {createModal.stipendMode === "range" && (
+                          <div>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Max amount (e.g. 25000)"
+                              value={createModal.stipendMax}
+                              onChange={(e) =>
+                                setCreateModal((prev) => ({
+                                  ...prev,
+                                  stipendMax: e.target.value,
+                                }))
+                              }
+                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#4B9C93]"
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2038,6 +2311,7 @@ export default function CompanyInternshipsPage() {
                     This internship is Unpaid. No monetary stipend amount will be saved.
                   </p>
                 )}
+                {createModal.compensationType === "skill-based" && <p className="text-[11px] text-slate-500 italic pt-1">Skill-based compensation. No monetary stipend amount will be saved.</p>}
 
                 {/* Flexible: Optional Range */}
                 {createModal.compensationType === "flexible" && (
@@ -2124,7 +2398,7 @@ export default function CompanyInternshipsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        setCreateModal((prev) => ({ ...prev, posterImage: "" }))
+                        setCreateModal((prev) => ({ ...prev, posterImage: "", posterImageFileId: "" }))
                       }
                       className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-900 text-white text-xs cursor-pointer"
                       title="Remove Poster"
@@ -2185,6 +2459,30 @@ export default function CompanyInternshipsPage() {
                 />
               </div>
 
+              {/* Application Questions (prefilled from Company Defaults) */}
+              <CompanyQuestionBuilder
+                title="Application Questions"
+                description="Prefilled from your Company Default Questions. You can edit, add, or remove questions for this posting."
+                questions={createModal.applicationQuestions || []}
+                errors={createModal.errors?.questions || {}}
+                showLoadDefaults={true}
+                defaultsCount={companyDefaultQuestions.length}
+                onLoadDefaults={() =>
+                  setCreateModal((prev) => ({
+                    ...prev,
+                    applicationQuestions: cloneQuestionsForEditor(companyDefaultQuestions),
+                    errors: { ...prev.errors, questions: {} },
+                  }))
+                }
+                onChange={(nextQs) =>
+                  setCreateModal((prev) => ({
+                    ...prev,
+                    applicationQuestions: nextQs,
+                    errors: { ...prev.errors, questions: {} },
+                  }))
+                }
+              />
+
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -2201,6 +2499,78 @@ export default function CompanyInternshipsPage() {
                   className="px-4 py-2 rounded-xl bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-semibold cursor-pointer transition-colors"
                 >
                   {createModal.saving ? "Publishing..." : "Publish Opening"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Company Default Application Questions Modal */}
+      {defaultQuestionsModal.isOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-2xl w-full p-6 space-y-5 my-8">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Layers className="w-5 h-5 text-[#4B9C93]" />
+                <div>
+                  <h3 className="font-bold text-base text-slate-900">
+                    Default Application Questions
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Automatically applied to new internship postings. Existing postings are not modified unless you edit them directly.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDefaultQuestionsModal((prev) => ({ ...prev, isOpen: false }))
+                }
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDefaultQuestions} className="space-y-4">
+              {defaultQuestionsModal.submitError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">
+                  {defaultQuestionsModal.submitError}
+                </div>
+              )}
+
+              <CompanyQuestionBuilder
+                title="Company Default Questions"
+                description="Add, reorder, or configure required screening questions for all future internship postings."
+                questions={defaultQuestionsModal.questions}
+                errors={defaultQuestionsModal.errors}
+                onChange={(nextQs) =>
+                  setDefaultQuestionsModal((prev) => ({
+                    ...prev,
+                    questions: nextQs,
+                    errors: {},
+                    submitError: "",
+                  }))
+                }
+              />
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDefaultQuestionsModal((prev) => ({ ...prev, isOpen: false }))
+                  }
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={defaultQuestionsModal.saving}
+                  className="px-5 py-2 rounded-xl bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  {defaultQuestionsModal.saving ? "Saving Defaults..." : "Save Default Questions"}
                 </button>
               </div>
             </form>

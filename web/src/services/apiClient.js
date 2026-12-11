@@ -22,13 +22,15 @@ export const getApiBaseUrl = () => {
 };
 
 export const tokenStorage = {
+  // The app uses persistent login by default. Callers may opt into session storage.
+  storageType: "localStorage",
   getAccessToken: () => {
     if (typeof window === "undefined") return null;
     return (
-      localStorage.getItem("token") ||
       localStorage.getItem("accessToken") ||
-      sessionStorage.getItem("token") ||
       sessionStorage.getItem("accessToken") ||
+      localStorage.getItem("token") ||
+      sessionStorage.getItem("token") ||
       null
     );
   },
@@ -42,18 +44,18 @@ export const tokenStorage = {
     );
   },
 
-  setTokens: ({ accessToken, refreshToken, token }) => {
+  setTokens: ({ accessToken, refreshToken, token }, storageType = "localStorage") => {
     if (typeof window === "undefined") return;
     const access = accessToken || token;
-    if (access) {
-      localStorage.setItem("token", access);
-      localStorage.setItem("accessToken", access);
-      sessionStorage.setItem("token", access);
-      sessionStorage.setItem("accessToken", access);
+    const storage = storageType === "sessionStorage" ? sessionStorage : localStorage;
+    const otherStorage = storageType === "sessionStorage" ? localStorage : sessionStorage;
+    for (const key of ["token", "accessToken", "refreshToken", "authToken", "jwt"]) {
+      storage.removeItem(key);
+      otherStorage.removeItem(key);
     }
+    if (access) storage.setItem("accessToken", access);
     if (refreshToken) {
-      localStorage.setItem("refreshToken", refreshToken);
-      sessionStorage.setItem("refreshToken", refreshToken);
+      storage.setItem("refreshToken", refreshToken);
     }
   },
 
@@ -67,51 +69,85 @@ export const tokenStorage = {
     sessionStorage.removeItem("token");
     sessionStorage.removeItem("accessToken");
     sessionStorage.removeItem("refreshToken");
+    sessionStorage.removeItem("authToken");
+    sessionStorage.removeItem("jwt");
   },
 };
 
 let refreshPromise = null;
 
+function clearAuthenticationState() {
+  tokenStorage.clearTokens();
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("user");
+  }
+}
+
+function storeUserProfile(data) {
+  if (typeof window === "undefined" || !data || typeof data !== "object") {
+    return;
+  }
+
+  const profile = data.user && typeof data.user === "object" ? data.user : data;
+  const safeProfile = { ...profile };
+  delete safeProfile.accessToken;
+  delete safeProfile.refreshToken;
+  delete safeProfile.token;
+  localStorage.setItem("user", JSON.stringify(safeProfile));
+  if (typeof window.dispatchEvent === "function" && typeof Event === "function") {
+    window.dispatchEvent(new Event("user-updated"));
+  }
+}
+
 async function refreshTokensDirectly() {
   const refreshToken = tokenStorage.getRefreshToken();
   if (!refreshToken) {
-    tokenStorage.clearTokens();
+    clearAuthenticationState();
     throw new Error("No refresh token available");
   }
 
   const baseUrl = getApiBaseUrl();
-  const res = await fetch(`${baseUrl}/auth/refresh`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ refreshToken }),
-  });
+  try {
+    const res = await fetch(`${baseUrl}/auth/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ refreshToken }),
+    });
 
-  if (!res.ok) {
-    tokenStorage.clearTokens();
-    const err = new Error("Session expired. Please log in again.");
-    err.status = res.status;
-    throw err;
+    if (!res.ok) {
+      const err = new Error("Session expired. Please log in again.");
+      err.status = res.status;
+      throw err;
+    }
+
+    const json = await res.json();
+    const payload = json.data || json;
+    const accessToken = payload.accessToken || payload.token;
+    if (!accessToken) {
+      throw new Error("Session could not be refreshed. Please log in again.");
+    }
+    tokenStorage.setTokens({ accessToken, refreshToken: payload.refreshToken });
+    return accessToken;
+  } catch (error) {
+    clearAuthenticationState();
+    if (error?.status) throw error;
+    throw new Error("Session could not be refreshed. Please log in again.");
   }
-
-  const json = await res.json();
-  const payload = json.data || json;
-  tokenStorage.setTokens({
-    accessToken: payload.accessToken || payload.token,
-    refreshToken: payload.refreshToken,
-  });
-
-  return payload.accessToken || payload.token;
 }
 
 /**
  * Standard API request with timeout, auto-injected Bearer auth,
  * and automated silent token refresh on 401 expiration.
  */
-export async function apiRequest(endpoint, method = "GET", body = null, customHeaders = {}) {
+export async function apiRequest(endpoint, method = "GET", body = null, customHeaders = {}, responseType = "json") {
   const baseUrl = getApiBaseUrl();
-  const formattedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const isAbsoluteUrl = /^https?:\/\//i.test(endpoint);
+  const formattedEndpoint = isAbsoluteUrl
+    ? endpoint
+    : endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const requestUrl = isAbsoluteUrl ? formattedEndpoint : `${baseUrl}${formattedEndpoint}`;
 
   const headers = { ...customHeaders };
 
@@ -138,7 +174,7 @@ export async function apiRequest(endpoint, method = "GET", body = null, customHe
   options.signal = controller.signal;
 
   try {
-    let res = await fetch(`${baseUrl}${formattedEndpoint}`, options);
+    let res = await fetch(requestUrl, options);
 
     // Auto-refresh token if access token expired (HTTP 401 on authenticated endpoints)
     if (
@@ -149,23 +185,29 @@ export async function apiRequest(endpoint, method = "GET", body = null, customHe
       tokenStorage.getRefreshToken()
     ) {
       try {
-        if (!refreshPromise) {
-          refreshPromise = refreshTokensDirectly().finally(() => {
-            refreshPromise = null;
-          });
-        }
-        const newAccessToken = await refreshPromise;
+        const latestAccessToken = tokenStorage.getAccessToken();
+        if (latestAccessToken && latestAccessToken !== accessToken) {
+          headers.Authorization = `Bearer ${latestAccessToken}`;
+          res = await fetch(requestUrl, { ...options, headers });
+        } else {
+          if (!refreshPromise) {
+            refreshPromise = refreshTokensDirectly().finally(() => {
+              refreshPromise = null;
+            });
+          }
+          const newAccessToken = await refreshPromise;
 
-        // Retry original request with newly issued access token
-        const retryHeaders = {
-          ...headers,
-          Authorization: `Bearer ${newAccessToken}`,
-        };
-        const retryOptions = {
-          ...options,
-          headers: retryHeaders,
-        };
-        res = await fetch(`${baseUrl}${formattedEndpoint}`, retryOptions);
+          // Retry original request with newly issued access token
+          const retryHeaders = {
+            ...headers,
+            Authorization: `Bearer ${newAccessToken}`,
+          };
+          const retryOptions = {
+            ...options,
+            headers: retryHeaders,
+          };
+          res = await fetch(requestUrl, retryOptions);
+        }
       } catch {
         // Refresh token failed or revoked; proceed to error handling below
       }
@@ -188,7 +230,7 @@ export async function apiRequest(endpoint, method = "GET", body = null, customHe
       throw err;
     }
 
-    return await res.json();
+    return responseType === "blob" ? await res.blob() : await res.json();
   } catch (err) {
     clearTimeout(timeoutId);
     throw err;
@@ -329,15 +371,16 @@ export async function apiFetchWithFallback(
 export const authService = {
   login: async (email, password, role) => {
     const res = await apiRequest("/auth/login", "POST", { email, password, role });
-    if (res?.data) {
-      tokenStorage.setTokens({
-        accessToken: res.data.accessToken || res.data.token,
-        refreshToken: res.data.refreshToken,
-      });
-      if (typeof window !== "undefined") {
-        localStorage.setItem("user", JSON.stringify(res.data));
-      }
+    const payload = res?.data;
+    const accessToken = payload?.accessToken || payload?.token;
+    if (!accessToken) {
+      throw new Error(res?.message || "Authentication response did not include an access token.");
     }
+    tokenStorage.setTokens({
+      accessToken,
+      refreshToken: payload.refreshToken,
+    });
+    storeUserProfile(payload);
     return res;
   },
 
@@ -348,6 +391,7 @@ export const authService = {
         accessToken: res.data.accessToken || res.data.token,
         refreshToken: res.data.refreshToken,
       });
+      storeUserProfile(res.data);
     }
     return res;
   },
@@ -360,13 +404,28 @@ export const authService = {
     return apiRequest("/auth/me", "PUT", profileData);
   },
 
+  updateSettings: async (settingsData) => {
+    return apiRequest("/users/settings", "PUT", settingsData);
+  },
+
+  sendSignupOtp: async (email) => {
+    return apiRequest("/auth/send-otp", "POST", { email });
+  },
+
+  verifySignupOtp: async (email, otp) => {
+    return apiRequest("/auth/verify-otp", "POST", { email, otp });
+  },
+
   verifyEmail: async (email, otp) => {
     const res = await apiRequest("/auth/verify-email", "POST", { email, otp });
-    if (res?.data?.accessToken || res?.data?.token) {
-      tokenStorage.setTokens({
-        accessToken: res.data.accessToken || res.data.token,
-        refreshToken: res.data.refreshToken,
-      });
+    if (res?.data) {
+      if (res.data.accessToken || res.data.token) {
+        tokenStorage.setTokens({
+          accessToken: res.data.accessToken || res.data.token,
+          refreshToken: res.data.refreshToken,
+        });
+      }
+      storeUserProfile(res.data);
     }
     return res;
   },
@@ -385,6 +444,28 @@ export const authService = {
     tokenStorage.clearTokens();
     if (typeof window !== "undefined") {
       localStorage.removeItem("user");
+      sessionStorage.removeItem("user");
+    }
+    return { success: true };
+  },
+
+  revokeOtherSessions: async () => {
+    const refreshToken = tokenStorage.getRefreshToken();
+    return apiRequest("/auth/logout-all", "POST", {
+      keepCurrent: Boolean(refreshToken),
+      currentRefreshToken: refreshToken,
+    });
+  },
+
+  logoutAll: async () => {
+    try {
+      await apiRequest("/auth/logout-all", "POST", { keepCurrent: false });
+    } finally {
+      tokenStorage.clearTokens();
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("user");
+        sessionStorage.removeItem("user");
+      }
     }
     return { success: true };
   },
@@ -435,7 +516,7 @@ export const skillService = {
 export const collegeService = {
   getStudents: async (params = {}) => {
     const queryString = new URLSearchParams(params).toString();
-    const endpoint = queryString ? `/users?role=student&${queryString}` : "/users?role=student";
+    const endpoint = queryString ? `/users/college/students?${queryString}` : "/users/college/students";
     return apiFetchWithFallback(endpoint, "GET", null, []);
   },
 
@@ -477,8 +558,20 @@ export const internshipService = {
     return apiRequest(`/internships/${id}`, "DELETE");
   },
 
-  apply: async (internshipId, notes = "") => {
-    return apiRequest("/applications/apply", "POST", { internshipId, notes });
+  apply: async (internshipId, payloadOrNotes = "") => {
+    const body =
+      typeof payloadOrNotes === "object" && payloadOrNotes !== null
+        ? { internshipId, ...payloadOrNotes }
+        : { internshipId, notes: payloadOrNotes };
+    return apiRequest("/applications/apply", "POST", body);
+  },
+
+  getDefaultQuestions: async () => {
+    return apiFetchWithFallback("/internships/company/default-questions", "GET", null, []);
+  },
+
+  updateDefaultQuestions: async (questions) => {
+    return apiRequest("/internships/company/default-questions", "PUT", { questions });
   },
 
   toggleBookmark: async (internshipId) => {
@@ -565,6 +658,32 @@ export const adminService = {
     return apiFetchWithFallback(endpoint, "GET", null, []);
   },
 
+  getUserDirectory: async (params = {}) => {
+    const queryString = new URLSearchParams(params).toString();
+    const endpoint = queryString ? `/admin/users?${queryString}` : "/admin/users";
+    try {
+      const json = await apiRequest(endpoint, "GET");
+      const users = Array.isArray(json?.data) ? json.data : [];
+      const pagination = json?.pagination || {
+        page: Number(params.page) || 1,
+        limit: Number(params.limit) || 20,
+        total: users.length,
+        totalPages: Math.ceil(users.length / (Number(params.limit) || 20)) || 1,
+      };
+      return { users, pagination };
+    } catch {
+      return {
+        users: [],
+        pagination: {
+          page: Number(params.page) || 1,
+          limit: Number(params.limit) || 20,
+          total: 0,
+          totalPages: 1,
+        },
+      };
+    }
+  },
+
   updateRoleTag: async (userId, roleTag) => {
     return apiRequest(`/admin/users/${userId}/role-tag`, "PUT", { roleTag });
   },
@@ -591,6 +710,45 @@ export const adminService = {
   getAnalytics: async () => {
     return apiFetchWithFallback("/admin/analytics", "GET", null, null);
   },
+
+  getAdminApplications: async (status = "pending") => {
+    const endpoint = status && status !== "all"
+      ? `/admin-applications?status=${encodeURIComponent(status)}`
+      : "/admin-applications";
+    return apiFetchWithFallback(endpoint, "GET", null, []);
+  },
+
+  approveAdminApplication: async (appId) => {
+    return apiRequest(`/admin-applications/${appId}/approve`, "POST");
+  },
+
+  rejectAdminApplication: async (appId, reason = "Declined by core admin review") => {
+    return apiRequest(`/admin-applications/${appId}/reject`, "POST", { reason });
+  },
+
+  getTickets: async (params = {}) => {
+    const queryString = new URLSearchParams(params).toString();
+    const endpoint = queryString ? `/admin/tickets?${queryString}` : "/admin/tickets";
+    return apiFetchWithFallback(endpoint, "GET", null, []);
+  },
+
+  getTicketById: async (ticketId) => {
+    return apiFetchWithFallback(`/admin/tickets/${ticketId}`, "GET", null, null);
+  },
+
+  updateTicket: async (ticketId, data = {}) => {
+    return apiRequest(`/admin/tickets/${ticketId}`, "PUT", data);
+  },
+
+  updateTicketStatus: async (ticketId, status, notes = "") => {
+    return apiRequest(`/admin/tickets/${ticketId}/status`, "PUT", { status, notes });
+  },
+
+  replyTicket: async (ticketId, message, status = null) => {
+    const body = { message };
+    if (status) body.status = status;
+    return apiRequest(`/admin/tickets/${ticketId}/reply`, "POST", body);
+  },
 };
 
 export const notificationService = {
@@ -612,9 +770,33 @@ export const supportService = {
   submitTicket: async (ticketData) => {
     return apiRequest("/support/tickets", "POST", ticketData);
   },
+
+  getMyTickets: async () => {
+    return apiFetchWithFallback("/support/my-tickets", "GET", null, []);
+  },
 };
 
 export const uploadService = {
+  uploadAvatar: async (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest("/upload/avatar", "POST", formData);
+  },
+  uploadResume: async (file, { scope = "profile" } = {}) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const endpoint =
+      scope === "application" ? "/upload/resume?scope=application" : "/upload/resume";
+    return apiRequest(endpoint, "POST", formData);
+  },
+  downloadResume: async (resumeUrl, applicationId = null) => {
+    if (!applicationId && (typeof resumeUrl !== "string" || !resumeUrl.trim())) {
+      throw new Error("No resume is available to download.");
+    }
+    const query = applicationId ? `?applicationId=${encodeURIComponent(applicationId)}` : "";
+    return apiRequest(`/upload/resume/download${query}`, "GET", null, {}, "blob");
+  },
+
   uploadInternshipPoster: async (file) => {
     const formData = new FormData();
     formData.append("file", file);
@@ -628,3 +810,150 @@ export const uploadService = {
   },
 };
 
+export const DEFAULT_PLANS = {
+  student: [
+    {
+      _id: "student-free",
+      role: "student",
+      planKey: "free",
+      name: "Free",
+      badge: "Starter",
+      price: "0",
+      billingPeriod: "Forever",
+      description: "Everything you need to get started and showcase your skills.",
+      isPopular: false,
+      buttonText: "Current plan",
+      sortOrder: 1,
+      features: [
+        { text: "Build your student skill profile", included: true, placeholder: false },
+        { text: "Browse & apply to internships", included: true, placeholder: false },
+        { text: "Connect with peers & mentors", included: true, placeholder: false },
+        { text: "Basic application tracking", included: true, placeholder: false },
+        { text: "Priority profile visibility [Placeholder]", included: false, placeholder: true },
+        { text: "Advanced career insights [Placeholder]", included: false, placeholder: true },
+      ],
+    },
+    {
+      _id: "student-plus",
+      role: "student",
+      planKey: "plus",
+      name: "Plus",
+      badge: "Level up",
+      price: "___",
+      billingPeriod: "/ month",
+      description: "Enhanced tools to accelerate your internship and job applications.",
+      isPopular: false,
+      buttonText: "Upgrade to Plus",
+      sortOrder: 2,
+      features: [
+        { text: "Everything in Free", included: true, placeholder: false },
+        { text: "Priority profile visibility [Placeholder]", included: true, placeholder: true },
+        { text: "Verified skill badges [Placeholder]", included: true, placeholder: true },
+        { text: "Application status tracking & alerts [Placeholder]", included: true, placeholder: true },
+        { text: "Direct mentor & recruiter insights [Placeholder]", included: false, placeholder: true },
+      ],
+    },
+    {
+      _id: "student-pro",
+      role: "student",
+      planKey: "pro",
+      name: "Pro",
+      badge: "Most popular",
+      price: "___",
+      billingPeriod: "/ month",
+      description: "Extra tools and visibility to help you stand out.",
+      isPopular: true,
+      buttonText: "Upgrade to Pro",
+      sortOrder: 3,
+      features: [
+        { text: "Everything in Free", included: true, placeholder: false },
+        { text: "Priority profile visibility [Placeholder]", included: true, placeholder: true },
+        { text: "Expanded portfolio showcase [Placeholder]", included: true, placeholder: true },
+        { text: "Direct mentor & recruiter insights [Placeholder]", included: true, placeholder: true },
+      ],
+    },
+  ],
+  company: [
+    {
+      _id: "company-free",
+      role: "company",
+      planKey: "free",
+      name: "Free",
+      badge: "Starter",
+      price: "0",
+      billingPeriod: "Forever",
+      description: "Core hiring tools to discover talented students and post internships.",
+      isPopular: false,
+      buttonText: "Current plan",
+      sortOrder: 1,
+      features: [
+        { text: "Post up to 2 active internships", included: true, placeholder: false },
+        { text: "Browse student talent directory", included: true, placeholder: false },
+        { text: "Basic applicant review and status updates", included: true, placeholder: false },
+        { text: "Direct student messaging", included: true, placeholder: false },
+        { text: "Unlimited internship postings [Placeholder]", included: false, placeholder: true },
+        { text: "Automated candidate skill matching [Placeholder]", included: false, placeholder: true },
+      ],
+    },
+    {
+      _id: "company-plus",
+      role: "company",
+      planKey: "plus",
+      name: "Plus",
+      badge: "Level up",
+      price: "___",
+      billingPeriod: "/ month",
+      description: "Expanded recruitment tools for fast-growing hiring teams.",
+      isPopular: false,
+      buttonText: "Upgrade to Plus",
+      sortOrder: 2,
+      features: [
+        { text: "Everything in Free", included: true, placeholder: false },
+        { text: "Post up to 10 active internships", included: true, placeholder: false },
+        { text: "Priority listing in student discovery feed", included: true, placeholder: false },
+        { text: "Team collaboration & multi-recruiter access [Placeholder]", included: true, placeholder: true },
+        { text: "Dedicated account manager & custom assessments [Placeholder]", included: false, placeholder: true },
+      ],
+    },
+    {
+      _id: "company-pro",
+      role: "company",
+      planKey: "pro",
+      name: "Pro",
+      badge: "Most popular",
+      price: "___",
+      billingPeriod: "/ month",
+      description: "Full-scale enterprise talent acquisition and campus recruitment.",
+      isPopular: true,
+      buttonText: "Upgrade to Pro",
+      sortOrder: 3,
+      features: [
+        { text: "Everything in Free & Plus", included: true, placeholder: false },
+        { text: "Unlimited active internship postings", included: true, placeholder: false },
+        { text: "Featured company badge & brand spotlight", included: true, placeholder: false },
+        { text: "Automated candidate skill matching & screening [Placeholder]", included: true, placeholder: true },
+        { text: "Dedicated talent advisor & campus drive support [Placeholder]", included: true, placeholder: true },
+      ],
+    },
+  ],
+};
+
+export const planService = {
+  getPlans: async (role = "student") => {
+    const fallback = DEFAULT_PLANS[role] || DEFAULT_PLANS.student;
+    return apiFetchWithFallback(`/plans?role=${encodeURIComponent(role)}`, "GET", null, fallback);
+  },
+
+  getAllAdminPlans: async () => {
+    const fallback = [...DEFAULT_PLANS.student, ...DEFAULT_PLANS.company];
+    return apiFetchWithFallback("/admin/plans", "GET", null, fallback);
+  },
+
+  updatePlan: async (planId, planData) => {
+    return apiRequest(`/admin/plans/${planId}`, "PUT", planData);
+  },
+
+  resetPlans: async () => {
+    return apiRequest("/admin/plans/reset", "POST");
+  },
+};

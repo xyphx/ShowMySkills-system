@@ -5,6 +5,8 @@ import {
   createNewInternship,
   updateExistingInternship,
   removeInternship,
+  getMyDefaultApplicationQuestions,
+  updateMyDefaultApplicationQuestions,
 } from '../controllers/internshipController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
 import { validateInternshipPayload } from '../validators/internshipValidator.js';
@@ -165,6 +167,9 @@ const router = express.Router();
  */
 router.get('/', listInternships);
 router.post('/', authMiddleware, validateInternshipPayload, createNewInternship);
+
+router.get('/company/default-questions', authMiddleware, getMyDefaultApplicationQuestions);
+router.put('/company/default-questions', authMiddleware, updateMyDefaultApplicationQuestions);
 
 /**
  * @openapi

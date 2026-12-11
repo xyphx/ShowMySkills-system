@@ -1,0 +1,491 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import bcrypt from 'bcryptjs';
+
+import { User } from '../api/src/models/User.js';
+import { userService } from '../api/src/services/userService.js';
+import { authController } from '../api/src/controllers/authController.js';
+import { userController } from '../api/src/controllers/userController.js';
+import {
+  getSettingsConfigForRole,
+  buildProfileUpdatePayload,
+  buildNotificationUpdatePayload,
+} from '../web/src/features/settings/roleSettingsConfig.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const settingsPagePath = path.resolve(__dirname, '../web/src/app/settings/page.jsx');
+const settingsPageSource = fs.readFileSync(settingsPagePath, 'utf-8');
+
+const createMockResponse = () => {
+  const res = {
+    statusCode: 200,
+    body: null,
+  };
+  res.status = (code) => {
+    res.statusCode = code;
+    return res;
+  };
+  res.json = (body) => {
+    res.body = body;
+    return res;
+  };
+  return res;
+};
+
+// ─────────────────────────────────────────────────────────────
+// 1. UI ROLE CONFIGURATION & SETTINGS PAGE STRUCTURE
+// ─────────────────────────────────────────────────────────────
+
+test('Role Settings UI Config: Admin sees only Profile Info, Account & Security, Notifications (no Privacy)', () => {
+  const adminConfig = getSettingsConfigForRole('admin');
+  assert.deepEqual(
+    adminConfig.tabs.map((t) => t.id),
+    ['profile', 'security', 'notifications']
+  );
+  assert.equal(adminConfig.profileBadgeLabel, 'Platform Administrator');
+  assert(adminConfig.headerSubtitle.includes('administrator'));
+
+  const notifKeys = adminConfig.notificationOptions.map((n) => n.key);
+  assert.deepEqual(notifKeys, [
+    'securityAlerts',
+    'adminAccessRequests',
+    'verificationReviews',
+    'supportTickets',
+  ]);
+
+  // Payload builder strips all student/company/college fields for admin
+  const adminPayload = buildProfileUpdatePayload('admin', {
+    name: '  Dev Admin  ',
+    college: 'MIT',
+    department: 'CSE',
+    resumeUrl: 'https://example.com/resume.pdf',
+    github: 'https://github.com/test',
+    linkedin: 'https://linkedin.com/in/test',
+    bio: 'Career bio',
+    headline: 'Student headline',
+    email: 'other@example.com',
+  });
+  assert.deepEqual(adminPayload, { name: 'Dev Admin' });
+});
+
+test('Role Settings UI Config: Student preserves all 4 tabs and full student profile fields', () => {
+  const studentConfig = getSettingsConfigForRole('student');
+  assert.deepEqual(
+    studentConfig.tabs.map((t) => t.id),
+    ['profile', 'security', 'notifications', 'privacy']
+  );
+
+  const studentPayload = buildProfileUpdatePayload('student', {
+    name: 'Alex Morgan',
+    headline: 'Full Stack Student',
+    college: 'CET Trivandrum',
+    department: 'B.Tech CSE',
+    phone: '+91 99999 00000',
+    bio: 'Building apps',
+    resumeUrl: 'https://cdn.example.com/cv.pdf',
+    github: 'https://github.com/alex',
+    linkedin: 'https://linkedin.com/in/alex',
+  });
+  assert.equal(studentPayload.college, 'CET Trivandrum');
+  assert.equal(studentPayload.department, 'B.Tech CSE');
+  assert.equal(studentPayload.resumeUrl, 'https://cdn.example.com/cv.pdf');
+  assert.equal(studentPayload.github, 'https://github.com/alex');
+  assert.equal(studentPayload.linkedin, 'https://linkedin.com/in/alex');
+});
+
+test('Role Settings UI Config: Company and College roles have role-scoped tabs and payloads', () => {
+  const companyConfig = getSettingsConfigForRole('company');
+  assert.deepEqual(
+    companyConfig.tabs.map((t) => t.id),
+    ['profile', 'security', 'notifications']
+  );
+  const companyPayload = buildProfileUpdatePayload('company', {
+    companyName: 'Acme Labs',
+    tagline: 'Next-gen devtools',
+    industryType: 'Software',
+    companySize: '51–200',
+    website: 'https://acme.dev',
+    companyLinkedin: 'https://linkedin.com/company/acme',
+    aboutCompany: 'We build devtools.',
+    resumeUrl: 'should-not-pass',
+  });
+  assert.equal(companyPayload.companyProfile.companyName, 'Acme Labs');
+  assert.equal(companyPayload.resumeUrl, undefined);
+
+  const collegeConfig = getSettingsConfigForRole('college');
+  assert.deepEqual(
+    collegeConfig.tabs.map((t) => t.id),
+    ['profile', 'security', 'notifications']
+  );
+  const collegePayload = buildProfileUpdatePayload('college', {
+    collegeName: 'CET Placement Cell',
+    collegeType: 'Autonomous',
+    collegeWebsite: 'https://cet.ac.in',
+    aboutCollege: 'Premier engineering institute.',
+  });
+  assert.equal(collegePayload.collegeProfile.collegeName, 'CET Placement Cell');
+  assert.equal(collegePayload.companyProfile, undefined);
+
+  const adminNotifPayload = buildNotificationUpdatePayload('admin', {
+    securityAlerts: true,
+    adminAccessRequests: false,
+    verificationReviews: true,
+    supportTickets: true,
+    weeklyInternshipsDigest: true, // student-only, must be excluded
+  });
+  assert.deepEqual(adminNotifPayload, {
+    notificationPreferences: {
+      securityAlerts: true,
+      adminAccessRequests: false,
+      verificationReviews: true,
+      supportTickets: true,
+    },
+  });
+});
+
+test('Settings Page JSX: isolates student fields behind student role and renders read-only admin email & session controls', () => {
+  assert(settingsPageSource.includes('effectiveRole === "admin"'));
+  assert(settingsPageSource.includes('effectiveRole === "company"'));
+  assert(settingsPageSource.includes('effectiveRole === "college"'));
+  assert(settingsPageSource.includes('effectiveRole === "student"'));
+
+  // Admin email is explicitly read-only
+  assert(settingsPageSource.includes('id="admin-email-readonly"'));
+  assert(settingsPageSource.includes('readOnly'));
+
+  // Student-only Resume & Privacy blocks gated strictly to student
+  assert(settingsPageSource.includes('activeTab === "privacy" && effectiveRole === "student"'));
+  const adminSectionStart = settingsPageSource.indexOf('{/* ADMIN PROFILE FIELDS */}');
+  const companySectionStart = settingsPageSource.indexOf('{/* COMPANY PROFILE FIELDS */}');
+  assert(adminSectionStart !== -1 && companySectionStart > adminSectionStart);
+  const adminSection = settingsPageSource.slice(adminSectionStart, companySectionStart);
+  assert(!adminSection.includes('College / University'));
+  assert(!adminSection.includes('Department & Degree'));
+  assert(!adminSection.includes('ResumeManager'));
+  assert(!adminSection.includes('GitHub URL'));
+  assert(!adminSection.includes('LinkedIn URL'));
+  assert(!adminSection.includes('Bio & Career Statement'));
+
+  // Active-session controls exist in Account & Security
+  assert(settingsPageSource.includes('Active Sessions'));
+  assert(settingsPageSource.includes('Sign Out Other Sessions'));
+  assert(settingsPageSource.includes('Sign Out This Device'));
+});
+
+// ─────────────────────────────────────────────────────────────
+// 2. SERVER-SIDE ROLE AUTHORIZATION & FIELD ISOLATION
+// ─────────────────────────────────────────────────────────────
+
+test('Server Authorization: Admin cannot update student/company/college fields, role, roleTag, or email', async (t) => {
+  const originalFindById = User.findById;
+  const originalFindByIdAndUpdate = User.findByIdAndUpdate;
+
+  const adminUserDoc = {
+    _id: 'admin-1',
+    name: 'Governance Admin',
+    email: 'admin@example.test',
+    role: 'admin',
+    roleTag: null,
+    password: await bcrypt.hash('Password@123', 10),
+    save: async function () {
+      return this;
+    },
+  };
+
+  let updateCalled = false;
+  User.findById = async () => adminUserDoc;
+  User.findByIdAndUpdate = () => {
+    updateCalled = true;
+    return { select: async () => adminUserDoc };
+  };
+
+  t.after(() => {
+    User.findById = originalFindById;
+    User.findByIdAndUpdate = originalFindByIdAndUpdate;
+  });
+
+  // 1. Admin trying to write student fields -> 403
+  await assert.rejects(
+    () => userService.updateProfile('admin-1', { college: 'Stanford', resumeUrl: 'https://x.com/r.pdf' }),
+    (err) => err.statusCode === 403
+  );
+
+  // 2. Admin trying to write student privacy preferences -> 403
+  await assert.rejects(
+    () => userService.updateSettings('admin-1', { privacyPreferences: { publicProfile: false } }),
+    (err) => err.statusCode === 403
+  );
+
+  // 3. Admin trying to write student notification preferences -> 403
+  await assert.rejects(
+    () => userService.updateSettings('admin-1', { notificationPreferences: { weeklyInternshipsDigest: true } }),
+    (err) => err.statusCode === 403
+  );
+
+  // 4. Admin trying to alter email -> 403
+  await assert.rejects(
+    () => userService.updateProfile('admin-1', { name: 'Valid Name', email: 'hijack@example.test' }),
+    (err) => err.statusCode === 403
+  );
+
+  // 5. Admin trying to alter roleTag -> 403
+  await assert.rejects(
+    () => userService.updateProfile('admin-1', { roleTag: 'Ambassador' }),
+    (err) => err.statusCode === 403
+  );
+
+  assert.equal(updateCalled, false, 'Blocked payloads must never reach findByIdAndUpdate');
+});
+
+test('Server Authorization: Admin can update own name, avatar, 2FA, password, and admin notification alerts', async (t) => {
+  const originalFindById = User.findById;
+  const originalFindByIdAndUpdate = User.findByIdAndUpdate;
+
+  const adminUserDoc = {
+    _id: 'admin-1',
+    name: 'Governance Admin',
+    email: 'admin@example.test',
+    role: 'admin',
+    password: await bcrypt.hash('OldPass@123', 10),
+    save: async function () {
+      return this;
+    },
+  };
+
+  const capturedUpdates = [];
+  User.findById = (id) => {
+    const promise = Promise.resolve(id === 'admin-1' ? adminUserDoc : null);
+    promise.select = async () => adminUserDoc;
+    return promise;
+  };
+  User.findByIdAndUpdate = (id, update) => {
+    capturedUpdates.push(update);
+    return {
+      select: async () => ({
+        _id: id,
+        name: update.$set.name || adminUserDoc.name,
+        email: adminUserDoc.email,
+        role: 'admin',
+        twoFactorEnabled: update.$set.twoFactorEnabled ?? false,
+      }),
+    };
+  };
+
+  t.after(() => {
+    User.findById = originalFindById;
+    User.findByIdAndUpdate = originalFindByIdAndUpdate;
+  });
+
+  // Valid admin profile update
+  const updatedProfile = await userService.updateProfile('admin-1', {
+    name: 'Updated Admin Name',
+    profileIcon: 'https://cdn.example.com/admin.png',
+  });
+  assert.equal(updatedProfile.name, 'Updated Admin Name');
+  assert.equal(capturedUpdates[0].$set.profileIcon, 'https://cdn.example.com/admin.png');
+
+  // Valid admin notifications & 2FA & password update
+  const updatedSettings = await userService.updateSettings('admin-1', {
+    twoFactorEnabled: true,
+    currentPassword: 'OldPass@123',
+    newPassword: 'NewSecure@456',
+    confirmPassword: 'NewSecure@456',
+    notificationPreferences: {
+      securityAlerts: true,
+      adminAccessRequests: true,
+      verificationReviews: false,
+      supportTickets: true,
+    },
+  });
+  assert.equal(updatedSettings.twoFactorEnabled, true);
+  assert.equal(capturedUpdates[1].$set['notificationPreferences.verificationReviews'], false);
+  assert.equal(capturedUpdates[1].$set['notificationPreferences.supportTickets'], true);
+  assert.equal(await bcrypt.compare('NewSecure@456', adminUserDoc.password), true);
+
+  // Reject mismatched confirmPassword or wrong currentPassword
+  await assert.rejects(
+    () =>
+      userService.updateSettings('admin-1', {
+        currentPassword: 'NewSecure@456',
+        newPassword: 'AnotherPass@1',
+        confirmPassword: 'MismatchPass@1',
+      }),
+    (err) => err.statusCode === 400
+  );
+  await assert.rejects(
+    () =>
+      userService.updateSettings('admin-1', {
+        currentPassword: 'WrongCurrentPassword',
+        newPassword: 'AnotherPass@1',
+        confirmPassword: 'AnotherPass@1',
+      }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test('Server Authorization: Student, Company, and College cannot cross-update other roles or escalate privileges', async (t) => {
+  const originalFindById = User.findById;
+  const originalFindByIdAndUpdate = User.findByIdAndUpdate;
+
+  const mockUsersById = {
+    'student-1': { _id: 'student-1', role: 'student', email: 's@uni.edu' },
+    'company-1': { _id: 'company-1', role: 'company', email: 'hr@corp.com' },
+    'college-1': { _id: 'college-1', role: 'college', email: 'tpo@inst.edu' },
+  };
+
+  User.findById = async (id) => mockUsersById[id] || null;
+  User.findByIdAndUpdate = () => ({
+    select: async () => ({ success: true }),
+  });
+
+  t.after(() => {
+    User.findById = originalFindById;
+    User.findByIdAndUpdate = originalFindByIdAndUpdate;
+  });
+
+  // Student cannot escalate to admin or alter companyProfile
+  await assert.rejects(
+    () => userService.updateProfile('student-1', { role: 'admin' }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => userService.updateProfile('student-1', { companyProfile: { companyName: 'FakeCorp' } }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => userService.updateSettings('student-1', { notificationPreferences: { adminAccessRequests: true } }),
+    (err) => err.statusCode === 403
+  );
+
+  // Company cannot alter student resume/college or self-verify companyProfile.isVerified
+  await assert.rejects(
+    () => userService.updateProfile('company-1', { college: 'MIT', resumeUrl: 'x.pdf' }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => userService.updateProfile('company-1', { companyProfile: { isVerified: true } }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => userService.updateSettings('company-1', { privacyPreferences: { publicProfile: true } }),
+    (err) => err.statusCode === 403
+  );
+
+  // College cannot alter companyProfile or student resume
+  await assert.rejects(
+    () => userService.updateProfile('college-1', { companyProfile: { tagline: 'Hack' } }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => userService.updateProfile('college-1', { resumeUrl: 'https://x.com/cv.pdf' }),
+    (err) => err.statusCode === 403
+  );
+
+  // Controller passes req.user.role cleanly to enforce authorization
+  let nextErr = null;
+  await userController.updateSettings(
+    {
+      user: { id: 'company-1', role: 'company' },
+      body: { privacyPreferences: { publicProfile: false } },
+    },
+    createMockResponse(),
+    (err) => {
+      nextErr = err;
+    }
+  );
+  assert.equal(nextErr?.statusCode, 403);
+});
+
+// ─────────────────────────────────────────────────────────────
+// 3. SANITIZATION & ACTIVE SESSION CONTROLS
+// ─────────────────────────────────────────────────────────────
+
+test('Security & Sessions: getMe sanitizes sensitive fields and returns activeSessionCount; logoutAll revokes sessions', async (t) => {
+  const originalFindById = User.findById;
+
+  const futureDate = new Date(Date.now() + 3600_000);
+  const expiredDate = new Date(Date.now() - 3600_000);
+  const dbAdmin = {
+    _id: 'admin-99',
+    name: 'Sec Admin',
+    email: 'sec@admin.test',
+    role: 'admin',
+    password: 'hashed-secret-password',
+    emailVerificationOtp: '123456',
+    passwordResetOtp: '654321',
+    refreshTokens: [
+      { token: 'rt-current', expiresAt: futureDate },
+      { token: 'rt-other-device', expiresAt: futureDate },
+      { token: 'rt-expired', expiresAt: expiredDate },
+    ],
+    save: async function () {
+      return this;
+    },
+    toObject: function () {
+      return { ...this };
+    },
+  };
+
+  User.findById = (id) => {
+    const doc = id === 'admin-99' ? dbAdmin : null;
+    const promise = Promise.resolve(doc);
+    promise.select = async () => doc;
+    return promise;
+  };
+
+  t.after(() => {
+    User.findById = originalFindById;
+  });
+
+  // 1. authController.getMe strips secrets & includes numeric activeSessionCount
+  const resMe = createMockResponse();
+  await authController.getMe({ user: { id: 'admin-99', role: 'admin' } }, resMe, (err) => {
+    throw err;
+  });
+  assert.equal(resMe.statusCode, 200);
+  assert.equal(resMe.body.data.password, undefined);
+  assert.equal(resMe.body.data.refreshTokens, undefined);
+  assert.equal(resMe.body.data.emailVerificationOtp, undefined);
+  assert.equal(resMe.body.data.passwordResetOtp, undefined);
+  assert.equal(resMe.body.data.activeSessionCount, 2);
+
+  // 2. authController.logoutAll with keepCurrent: true preserves only current token
+  const resOther = createMockResponse();
+  await authController.logoutAll(
+    {
+      user: { id: 'admin-99', role: 'admin' },
+      body: { keepCurrent: true, currentRefreshToken: 'rt-current' },
+      headers: {},
+    },
+    resOther,
+    (err) => {
+      throw err;
+    }
+  );
+  assert.equal(resOther.statusCode, 200);
+  assert.equal(resOther.body.data.activeSessionCount, 1);
+  assert.deepEqual(
+    dbAdmin.refreshTokens.map((t) => t.token),
+    ['rt-current']
+  );
+
+  // 3. authController.logoutAll with keepCurrent: false revokes all remaining sessions
+  const resAll = createMockResponse();
+  await authController.logoutAll(
+    {
+      user: { id: 'admin-99', role: 'admin' },
+      body: { keepCurrent: false },
+      headers: {},
+    },
+    resAll,
+    (err) => {
+      throw err;
+    }
+  );
+  assert.equal(resAll.statusCode, 200);
+  assert.equal(resAll.body.data.activeSessionCount, 0);
+  assert.equal(dbAdmin.refreshTokens.length, 0);
+});
