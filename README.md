@@ -397,3 +397,7 @@ See the `LICENSE` file in the repository for the complete license terms.
 **ShowMySkills — A platform for showcasing skills, powered by a modern full-stack architecture.**
 
 Built with Next.js, Express.js, MongoDB, Docker, and AWS EC2.
+
+## ShowMySkills Launchpad
+
+Launchpad lists curated external opportunities from the Launchpad API and its MongoDB collection. Search matches the loaded opportunities, and the role filter narrows them by title. Shortlists are stored in the current browser. Apply Now opens the provider's application page and records a click in ShowMySkills. The provider handles the submission and its status.
