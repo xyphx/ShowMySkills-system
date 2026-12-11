@@ -160,11 +160,22 @@ function CompanyApplicationsContent() {
     let isMounted = true;
     setLoading(true);
 
-    authService.getCurrentUser().then((user) => {
+    authService.getCurrentUser().then(async (user) => {
       if (!isMounted || user?.role !== "company") return [];
       setCurrentUser(user);
       const postedBy = user.id || user._id;
-      return postedBy ? internshipService.list({ postedBy, status: "all", limit: 100 }) : [];
+      if (!postedBy) return [];
+      const postings = [];
+      let page = 1;
+      let hasNextPage = true;
+      while (isMounted && hasNextPage) {
+        const query = new URLSearchParams({ postedBy, status: "all", limit: "50", page: String(page) });
+        const result = await apiRequest(`/internships?${query}`);
+        postings.push(...(result.data || []));
+        hasNextPage = Boolean(result.pagination?.hasNextPage);
+        page += 1;
+      }
+      return postings;
     }).then((postings) => {
       if (isMounted && Array.isArray(postings)) {
         setCompanyInternships(postings.map((posting) => ({ ...posting, id: posting._id || posting.id })));
