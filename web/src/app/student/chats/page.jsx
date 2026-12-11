@@ -36,48 +36,71 @@ function ChatsContent() {
   const [mobileViewChat, setMobileViewChat] = useState(false);
   const messagesEndRef = useRef(null);
 
+  const currentUserId = () => {
+    try { return JSON.parse(localStorage.getItem("user") || "{}")._id || JSON.parse(localStorage.getItem("user") || "{}").id || ""; } catch { return ""; }
+  };
+
+  const toConversationView = (conversation) => {
+    const person = conversation.otherUser || {};
+    return {
+      id: String(conversation.id || conversation._id),
+      receiverId: String(person._id || person.id || ""),
+      name: person.name || "Conversation",
+      tag: person.roleTag || null,
+      role: person.headline || person.role || "Member",
+      college: person.college || "",
+      avatar: person.profileIcon || `https://ui-avatars.com/api/?name=${encodeURIComponent(person.name || "User")}&background=4B9C93&color=fff&size=100`,
+      score: person.reputationScore || 0,
+      online: false,
+      lastTime: conversation.lastMessageAt ? new Date(conversation.lastMessageAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      unread: Number(conversation.unread || 0),
+      messages: [],
+    };
+  };
+
+  const loadMessages = async (conversationId) => {
+    const result = await chatService.getMessages(conversationId);
+    const userId = String(currentUserId());
+    const messages = (Array.isArray(result) ? result : []).map((message) => ({
+      id: String(message._id || message.id),
+      sender: String(message.sender?._id || message.sender || "") === userId ? "me" : "them",
+      text: message.text || "",
+      time: message.time || (message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""),
+      status: message.status || "sent",
+    }));
+    setConversations((previous) => previous.map((conversation) => conversation.id === String(conversationId) ? { ...conversation, messages, unread: 0 } : conversation));
+    await chatService.markAsRead(conversationId);
+  };
+
   // Fetch conversations from API directly
   useEffect(() => {
     let isMounted = true;
     chatService.getConversations().then((res) => {
-      if (isMounted && res && Array.isArray(res) && res.length > 0) {
-        setConversations(res);
-        setActiveChatId(res[0]._id || res[0].id);
-      }
+      if (!isMounted || !Array.isArray(res)) return;
+      const mapped = res.map(toConversationView);
+      const existing = mapped.find((conversation) => conversation.receiverId === paramUserId);
+      const name = paramUserName || "Hiring Team";
+      const pending = paramUserId && !existing ? {
+        id: `pending-${paramUserId}`,
+        receiverId: paramUserId,
+        name,
+        role: "Member",
+        avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=4B9C93&color=fff&size=100`,
+        messages: [],
+      } : null;
+      setConversations(pending ? [pending, ...mapped] : mapped);
+      setActiveChatId(existing?.id || pending?.id || mapped[0]?.id || null);
+      setMobileViewChat(Boolean(paramUserId));
     }).catch(() => {});
     return () => {
       isMounted = false;
     };
-  }, []);
-
-  // Auto-select or create candidate thread if URL contains user & name params
-  useEffect(() => {
-    if (paramUserId) {
-      const numId = parseInt(paramUserId, 10);
-      const existing = conversations.find((c) => c.id === numId);
-      if (existing) {
-        setActiveChatId(numId);
-        setMobileViewChat(true);
-      } else if (paramUserName) {
-        // Create new thread for candidate
-        const newThread = {
-          id: numId,
-          name: decodeURIComponent(paramUserName),
-          role: "Candidate",
-          college: "",
-          avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(decodeURIComponent(paramUserName))}&background=4B9C93&color=fff&size=100`,
-          score: 0,
-          online: false,
-          lastTime: "Just now",
-          unread: 0,
-          messages: [],
-        };
-        setConversations((prev) => [newThread, ...prev]);
-        setActiveChatId(numId);
-        setMobileViewChat(true);
-      }
-    }
   }, [paramUserId, paramUserName]);
+
+  useEffect(() => {
+    if (!activeChatId || String(activeChatId).startsWith("pending-")) return;
+    loadMessages(activeChatId).catch(() => {});
+  }, [activeChatId]);
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -86,7 +109,7 @@ function ChatsContent() {
 
   const activeChat = conversations.find((c) => c.id === activeChatId) || conversations[0];
 
-  const handleSendMessage = (textToSend) => {
+  const handleSendMessage = async (textToSend) => {
     const text = (textToSend || inputText).trim();
     if (!text || !activeChat) return;
 
@@ -112,10 +135,21 @@ function ChatsContent() {
       })
     );
 
-    // Call chatService in background; fails gracefully if backend is offline
-    chatService.sendMessage(text, activeChat.id, activeChat.conversationId || activeChat.id);
-
     setInputText("");
+    try {
+      const response = await chatService.sendMessage(
+        text,
+        activeChat.receiverId,
+        String(activeChat.id).startsWith("pending-") ? null : activeChat.id
+      );
+      const conversationId = response?.conversationId || response?.data?.conversationId;
+      if (conversationId && String(activeChat.id).startsWith("pending-")) {
+        setConversations((previous) => previous.map((item) => item.id === activeChat.id ? { ...item, id: String(conversationId) } : item));
+        setActiveChatId(String(conversationId));
+      }
+    } catch {
+      // Keep the locally visible message so the page remains usable while offline.
+    }
   };
 
   const filteredConversations = conversations.filter((c) =>
@@ -433,7 +467,7 @@ export default function StudentChatsPage() {
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col h-screen min-h-0 overflow-hidden relative">
         <DashboardHeader
           title="Chats"
-          subtitle="Direct peer-to-peer messaging with student creators and peers"
+          subtitle="Message peers and recruiters on the Free plan during beta"
         />
 
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden">

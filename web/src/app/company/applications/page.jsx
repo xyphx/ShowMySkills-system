@@ -38,6 +38,18 @@ import { formatStipend } from "@/lib/internshipDeck";
 
 const statusTabs = ["All", "Applied", "Reviewing", "Shortlisted", "Interviewing", "Hired", "Rejected"];
 
+const getPipelineStage = (status) => {
+  const key = String(status || "applied").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return {
+    pending: "applied",
+    under_review: "reviewing",
+    interview: "interviewing",
+    interview_scheduled: "interviewing",
+    accepted: "hired",
+    offered: "hired",
+  }[key] || key;
+};
+
 const PREDEFINED_DEPARTMENTS = [
   "Engineering",
   "Design",
@@ -148,9 +160,25 @@ function CompanyApplicationsContent() {
     let isMounted = true;
     setLoading(true);
 
-    authService.getCurrentUser().then((user) => {
-      if (isMounted && user) {
-        setCurrentUser(user);
+    authService.getCurrentUser().then(async (user) => {
+      if (!isMounted || user?.role !== "company") return [];
+      setCurrentUser(user);
+      const postedBy = user.id || user._id;
+      if (!postedBy) return [];
+      const postings = [];
+      let page = 1;
+      let hasNextPage = true;
+      while (isMounted && hasNextPage) {
+        const query = new URLSearchParams({ postedBy, status: "all", limit: "50", page: String(page) });
+        const result = await apiRequest(`/internships?${query}`);
+        postings.push(...(result.data || []));
+        hasNextPage = Boolean(result.pagination?.hasNextPage);
+        page += 1;
+      }
+      return postings;
+    }).then((postings) => {
+      if (isMounted && Array.isArray(postings)) {
+        setCompanyInternships(postings.map((posting) => ({ ...posting, id: posting._id || posting.id })));
       }
     }).catch(() => {});
 
@@ -200,14 +228,7 @@ function CompanyApplicationsContent() {
         });
         setApplications(mapped);
       }
-    }).catch(() => {});
-
-    internshipService.list({ status: "all", limit: 50 }).then((res) => {
-      if (isMounted && res && Array.isArray(res)) {
-        setCompanyInternships(res.map((i) => ({ ...i, id: i._id || i.id })));
-      }
-      if (isMounted) setLoading(false);
-    }).catch(() => {
+    }).catch(() => {}).finally(() => {
       if (isMounted) setLoading(false);
     });
 
@@ -233,17 +254,18 @@ function CompanyApplicationsContent() {
   };
 
   // Filter applications by selected internship, status tab, and search query
-  const filteredApplications = applications.filter((app) => {
+  const matchingApplications = applications.filter((app) => {
     const matchesInternship =
       selectedInternshipId === "all" || app.internshipId === selectedInternshipId;
-    const matchesTab =
-      selectedTab === "All" || app.status.toLowerCase() === selectedTab.toLowerCase();
     const matchesSearch =
       app.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       app.role?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       app.college?.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesInternship && matchesTab && matchesSearch;
+    return matchesInternship && matchesSearch;
   });
+  const inStage = (application, stage) =>
+    stage === "All" || getPipelineStage(application.status) === stage.toLowerCase();
+  const filteredApplications = matchingApplications.filter((app) => inStage(app, selectedTab));
 
   // Calculate applicant counts per internship
   const getInternshipApplicantCount = (internshipId) => {
@@ -690,14 +712,7 @@ function CompanyApplicationsContent() {
             {/* Stage Tabs Filter */}
             <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs font-semibold">
               {statusTabs.map((tab) => {
-                const relevantApps =
-                  selectedInternshipId === "all"
-                    ? applications
-                    : applications.filter((a) => a.internshipId === selectedInternshipId);
-                const count =
-                  tab === "All"
-                    ? relevantApps.length
-                    : relevantApps.filter((a) => a.status.toLowerCase() === tab.toLowerCase()).length;
+                const count = matchingApplications.filter((app) => inStage(app, tab)).length;
                 const active = selectedTab === tab;
                 return (
                   <button

@@ -130,6 +130,21 @@ export default function StudentLaunchpadPage() {
   const [selectedInternship, setSelectedInternship] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [visibleCount, setVisibleCount] = useState(6);
+  const [savedReady, setSavedReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("launchpad-shortlist") || "[]");
+      if (Array.isArray(saved)) setBookmarkedIds(new Set(saved));
+    } catch {
+      setBookmarkedIds(new Set());
+    }
+    setSavedReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (savedReady) localStorage.setItem("launchpad-shortlist", JSON.stringify([...bookmarkedIds]));
+  }, [bookmarkedIds, savedReady]);
 
   // Lazy load more on scroll — no dependency on filteredInternships to avoid TDZ error
   useEffect(() => {

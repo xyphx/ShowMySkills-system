@@ -11,6 +11,8 @@ import {
   sanitizeUserForClient,
 } from '../utils/roleSettingsPolicy.js';
 import { storageService } from './storageService.js';
+import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from './twoFactorService.js';
+import { sanitizeProfileUpdate } from '../utils/profileUpdateSanitizer.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -19,46 +21,6 @@ const MAX_RESENDS_WINDOW = 5;
 const RESEND_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 const SAFE_USER_SELECT = '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
-
-async function resolveActorContext(userId, options = {}) {
-  const existingUser = await User.findById(userId);
-  if (!existingUser) {
-    const error = new Error('User not found');
-    error.statusCode = 404;
-    throw error;
-  }
-  return { existingUser, actorRole: existingUser.role || options.actorRole || null };
-}
-
-async function applyPasswordChangeIfRequested(userId, data, existingUser = null) {
-  const currentPass = data.currentPassword ?? data.passwords?.current;
-  const newPass = data.newPassword ?? data.passwords?.newPass;
-  const confirmPass = data.confirmPassword ?? data.passwords?.confirmPass;
-  if (!currentPass && !newPass && !confirmPass) return;
-  if (!currentPass || !newPass || (confirmPass !== undefined && confirmPass !== newPass)) {
-    const error = new Error(confirmPass !== undefined && confirmPass !== newPass ? 'New password and confirmation do not match' : 'Current password and new password are required');
-    error.statusCode = 400;
-    throw error;
-  }
-  if (String(newPass).length < 6) {
-    const error = new Error('New password must be at least 6 characters');
-    error.statusCode = 400;
-    throw error;
-  }
-  const user = existingUser || await User.findById(userId);
-  if (!user) {
-    const error = new Error('User not found');
-    error.statusCode = 404;
-    throw error;
-  }
-  if (!(await bcrypt.compare(currentPass, user.password))) {
-    const error = new Error('Current password is incorrect');
-    error.statusCode = 400;
-    throw error;
-  }
-  user.password = await bcrypt.hash(newPass, 10);
-  await user.save();
-}
 
 // Use positive projections for profile reads so newly added account/security
 // fields are never exposed by these APIs by default.
@@ -401,9 +363,6 @@ export const generateTokenPair = async (user) => {
   };
 };
 
-const SAFE_USER_SELECT =
-  '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
-
 async function resolveActorContext(userId, options = {}) {
   const isFindByIdMocked = User.findById !== mongoose.Model.findById;
   let existingUser = null;
@@ -467,7 +426,7 @@ async function applyPasswordChangeIfRequested(userId, data, existingUser = null)
 }
 
 export const userService = {
-  authenticate: async (email, password, role = null) => {
+  authenticate: async (email, password, role = null, factor = {}) => {
     if (!email || !password) {
       const error = new Error('Email and password are required');
       error.statusCode = 400;
@@ -486,7 +445,8 @@ export const userService = {
 
     let user;
     try {
-      user = await User.findOne({ email: normalizedEmail });
+      const query = User.findOne({ email: normalizedEmail });
+      user = await (typeof query.select === 'function' ? query.select('+twoFactorConfirmedAt') : query);
     } catch (dbErr) {
       if (
         dbErr.name === 'MongoServerSelectionError' ||
@@ -532,6 +492,13 @@ export const userService = {
       }
     }
 
+    if (user.twoFactorEnabled && user.twoFactorConfirmedAt) {
+      if (!factor.challengeId) {
+        return { requiresTwoFactor: true, ...await issueTwoFactorChallenge(user, 'login') };
+      }
+      await verifyTwoFactorChallenge(user, 'login', factor.challengeId, factor.code);
+    }
+
     const tokens = await generateTokenPair(user);
 
     const userObj = user.toObject();
@@ -541,6 +508,7 @@ export const userService = {
     delete userObj.emailVerificationOtpExpires;
     delete userObj.passwordResetOtp;
     delete userObj.passwordResetOtpExpires;
+    delete userObj.twoFactorConfirmedAt;
 
     return {
       id: user._id.toString(),
@@ -875,7 +843,7 @@ export const userService = {
 
   verifyEmailOtp: async (email, otp) => {
     const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).select('+twoFactorConfirmedAt');
 
     if (!user) {
       const error = new Error('User not found');
@@ -905,6 +873,10 @@ export const userService = {
     user.emailVerificationOtp = null;
     user.emailVerificationOtpExpires = null;
 
+    if (user.twoFactorEnabled && user.twoFactorConfirmedAt) {
+      await user.save({ validateModifiedOnly: true });
+      return { signInRequired: true };
+    }
     const tokens = await generateTokenPair(user);
 
     const userResponse = user.toObject();
@@ -1027,26 +999,23 @@ export const userService = {
     return safeUser;
   },
 
-  getUserById: async (userId, { includeSessionCount = false } = {}) => {
+  getUserById: async (userId) => {
     // Resume URL is loaded only to calculate the complete score; omit it from
     // the returned public profile object.
-    const user = await User.findById(userId).select(`${PUBLIC_PROFILE_FIELDS} resumeUrl`);
-    if (!user) {
+    const user = await User.findById(userId).select(`${PUBLIC_PROFILE_FIELDS} resumeUrl privacyPreferences`);
+    if (!user || user.privacyPreferences?.publicProfile === false) {
       const error = new Error('User not found');
       error.statusCode = 404;
       throw error;
     }
     await synchronizeCompletion(user);
-    if (includeSessionCount) {
-      const full = await User.findById(userId).select('-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires');
-      return sanitizeUserForClient(full, { includeSessionCount: true });
+    const profile = sanitizePublicProfile(user);
+    if (user.privacyPreferences?.showScoresToRecruiters === false) {
+      delete profile.reputationScore;
+      delete profile.topPercentile;
+      delete profile.metrics;
     }
-
-    await user.save({ validateModifiedOnly: true });
-
-    return {
-      activeSessionCount: user.refreshTokens.length,
-    };
+    return profile;
   },
 
   updateProfile: async (userId, data, options = {}) => {
@@ -1056,7 +1025,7 @@ export const userService = {
     if (data.notificationPreferences !== undefined) {
       safeData.notificationPreferences = data.notificationPreferences;
     }
-    const allowedFields = [
+    const directFields = [
       'name',
       'headline',
       'bio',
@@ -1085,14 +1054,13 @@ export const userService = {
       'openToWorkMessage',
       'notificationPreferences',
       'privacyPreferences',
-      'twoFactorEnabled',
     ];
 
     const updateData = {};
     const fileIdsToDelete = new Set();
     for (const key of directFields) {
-      if (data[key] !== undefined) {
-        updateData[key] = typeof data[key] === 'string' && key === 'name' ? data[key].trim() : data[key];
+      if (safeData[key] !== undefined) {
+        updateData[key] = typeof safeData[key] === 'string' && key === 'name' ? safeData[key].trim() : safeData[key];
       }
     }
 
@@ -1295,10 +1263,6 @@ export const userService = {
     if (data.privacyPreferences && typeof data.privacyPreferences === 'object') {
       for (const [key, value] of Object.entries(data.privacyPreferences)) updateData[`privacyPreferences.${key}`] = Boolean(value);
     }
-    if (data.twoFactorEnabled !== undefined) {
-      updateData.twoFactorEnabled = data.twoFactorEnabled;
-    }
-
     await applyPasswordChangeIfRequested(userId, data, existingUser);
 
     const updatedUser = await User.findByIdAndUpdate(userId, { $set: updateData }, { new: true }).select(

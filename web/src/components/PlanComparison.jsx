@@ -111,6 +111,8 @@ export default function PlanComparison({ role = "student", currentPlan }) {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch">
           {plans.map((plan) => {
             const planKey = (plan.planKey || "").toLowerCase();
+            const planName = planKey === "pro" ? "Premium" : plan.name;
+            const actionLabel = plan.buttonText?.replace(/\bPro\b/gi, "Premium");
             const isCurrentPlan = planKey === activePlanKey;
             const hasPopularInAudience = plans.some((p) => Boolean(p.isPopular));
             const isPopular = Boolean(plan.isPopular) || (!hasPopularInAudience && planKey === "pro");
@@ -146,7 +148,7 @@ export default function PlanComparison({ role = "student", currentPlan }) {
                   {/* Card Header: Plan Name + Badge */}
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <h3 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight">
-                      {plan.name}
+                      {planName}
                     </h3>
                     {isCurrentPlan ? (
                       <span
@@ -229,20 +231,20 @@ export default function PlanComparison({ role = "student", currentPlan }) {
                   ) : isPopular ? (
                     <button
                       type="button"
-                      onClick={() => handleUpgradeClick(plan.name)}
+                      onClick={() => handleUpgradeClick(planName)}
                       id={`upgrade-btn-${plan.planKey}`}
                       className="w-full py-3 px-4 rounded-xl text-center text-xs sm:text-sm font-semibold bg-[#0F5A51] text-white hover:bg-[#0c4841] active:scale-[0.99] transition-all cursor-pointer shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5A51]"
                     >
-                      {plan.buttonText || (planKey === "pro" ? "Upgrade to Pro" : `Upgrade to ${plan.name}`)}
+                      {actionLabel || (planKey === "pro" ? "Upgrade to Premium" : `Upgrade to ${planName}`)}
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => handleUpgradeClick(plan.name)}
+                      onClick={() => handleUpgradeClick(planName)}
                       id={`upgrade-btn-${plan.planKey}`}
                       className="w-full py-3 px-4 rounded-xl text-center text-xs sm:text-sm font-semibold bg-[#A3E5D9] text-[#134E48] hover:bg-[#8ee0d2] active:scale-[0.99] transition-all cursor-pointer shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4B9C93]"
                     >
-                      {plan.buttonText || `Upgrade to ${plan.name}`}
+                      {actionLabel || `Upgrade to ${planName}`}
                     </button>
                   )}
                 </div>

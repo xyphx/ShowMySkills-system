@@ -161,7 +161,7 @@ export default function ProfileHeader({
               className="inline-flex items-center gap-2 rounded-lg border border-blue-600 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
             >
               <Upload size={16} />
-              Upload Resume
+              Add Resume
             </button>
           )}
         </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -25,9 +25,15 @@ import StudentRoleTag, {
   STUDENT_ROLE_TAGS,
   resolveStudentRoleTag,
 } from "@/components/StudentRoleTag";
-import { peopleService, apiRequest } from "@/services/apiClient";
+import { bookmarkService, peopleService } from "@/services/apiClient";
 
-export default function StudentPeoplePage() {
+const portfolioHref = (id) => `/people/profile?id=${encodeURIComponent(id)}`;
+
+export default function StudentPeoplePage({
+  chatPath = "/student/chats",
+  title = "Community & Innovators",
+  subtitle = "Discover verified student engineers, contributors, and campus peers",
+}) {
   const [candidates, setCandidates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -38,26 +44,34 @@ export default function StudentPeoplePage() {
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [visibleCount, setVisibleCount] = useState(6);
+  const [navigationMode, setNavigationMode] = useState("scroll");
+  const [visiblePage, setVisiblePage] = useState(1);
+  const [apiPage, setApiPage] = useState(1);
+  const [hasMorePeople, setHasMorePeople] = useState(true);
+  const [pageError, setPageError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const loadMoreRef = useRef(null);
 
-  // Lazy load more on scroll — no dependency on filteredCandidates to avoid TDZ error
   useEffect(() => {
-    function handleScroll() {
-      if (
-        window.innerHeight + window.scrollY >=
-        document.documentElement.scrollHeight - 300
-      ) {
-        setVisibleCount((prev) => prev + 6);
-      }
-    }
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    if (localStorage.getItem("people-navigation") === "pages") setNavigationMode("pages");
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    bookmarkService.getMyBookmarks("candidate").then((bookmarks) => {
+      if (!isMounted || !Array.isArray(bookmarks)) return;
+      setStarredIds(new Set(bookmarks.map((bookmark) => String(
+        bookmark.candidate?._id || bookmark.candidate?.id || bookmark.candidate || bookmark.targetId || ""
+      )).filter(Boolean)));
+    });
+    return () => { isMounted = false; };
   }, []);
 
   // Fetch real users from MongoDB via Express API
   useEffect(() => {
     let isMounted = true;
-    setLoading(true);
-    peopleService.list({ role: "student" }).then((data) => {
+    setPageError(false);
+    peopleService.listPage({ role: "student", page: apiPage, limit: 24 }).then(({ data, pagination }) => {
       if (!isMounted) return;
       if (Array.isArray(data)) {
         const formatted = data.map((u, i) => {
@@ -80,37 +94,67 @@ export default function StudentPeoplePage() {
             projects: u.projects || [],
           };
         });
-        setCandidates(formatted);
+        setCandidates((previous) => apiPage === 1 ? formatted : [...new Map(
+          [...previous, ...formatted].map((candidate) => [candidate.id, candidate])
+        ).values()]);
+        setHasMorePeople(apiPage < pagination?.totalPages);
       }
       setLoading(false);
     }).catch(() => {
-      if (isMounted) setLoading(false);
+      if (isMounted) {
+        setPageError(true);
+        setLoading(false);
+      }
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [apiPage, retryCount]);
 
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(""), 3000);
   };
 
-  const toggleStar = (id, name) => {
+  const toggleStar = async (id, name) => {
+    const candidateId = String(id);
+    const wasStarred = starredIds.has(candidateId) || starredIds.has(id);
     setStarredIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
+      if (wasStarred) {
         next.delete(id);
+        next.delete(candidateId);
         showToast(`Removed star from ${name}`);
       } else {
-        next.add(id);
+        next.add(candidateId);
         showToast(`Gave a star to ${name}! ⭐`);
       }
       return next;
     });
 
-    // Fire API call asynchronously
-    apiRequest(`/bookmarks/candidates/${id}`, "POST").catch(() => {});
+    try {
+      const result = await bookmarkService.toggleCandidate(id);
+      setStarredIds((prev) => {
+        const next = new Set(prev);
+        if (result?.saved) next.add(candidateId);
+        else {
+          next.delete(id);
+          next.delete(candidateId);
+        }
+        return next;
+      });
+    } catch {
+      setStarredIds((prev) => {
+        const next = new Set(prev);
+        if (wasStarred) next.add(candidateId);
+        else {
+          next.delete(id);
+          next.delete(candidateId);
+        }
+        return next;
+      });
+      showToast("Could not update this star. Please try again.");
+    }
   };
 
   // Filter candidates based on search & filters
@@ -140,6 +184,32 @@ export default function StudentPeoplePage() {
     });
   }, [candidates, searchQuery, selectedRole, minScore]);
 
+  const pageCount = Math.max(1, Math.ceil(filteredCandidates.length / 6));
+  const currentPage = Math.min(visiblePage, pageCount);
+  const requestedCount = navigationMode === "pages" ? visiblePage * 6 : visibleCount;
+  const shownCandidates = navigationMode === "pages"
+    ? filteredCandidates.slice((currentPage - 1) * 6, currentPage * 6)
+    : filteredCandidates.slice(0, visibleCount);
+
+  useEffect(() => {
+    if (!loading && hasMorePeople && !pageError && filteredCandidates.length < requestedCount) {
+      setLoading(true);
+      setApiPage((page) => page + 1);
+    }
+  }, [filteredCandidates.length, hasMorePeople, loading, pageError, requestedCount]);
+
+  useEffect(() => {
+    const target = loadMoreRef.current;
+    if (!target || navigationMode !== "scroll" || loading || pageError) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setVisibleCount((count) => count + 6);
+    }, { rootMargin: "200px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [navigationMode, loading, pageError, visibleCount]);
+
+  useEffect(() => setVisiblePage(1), [searchQuery, selectedRole, minScore]);
+
   // Unique roles for filter dropdown
   const uniqueRoles = useMemo(() => {
     const roles = new Set(candidates.map((c) => c.role));
@@ -155,8 +225,8 @@ export default function StudentPeoplePage() {
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col min-h-screen relative pb-12 w-full max-w-full overflow-x-hidden">
         {/* Top Header */}
         <DashboardHeader
-          title="Community & Innovators"
-          subtitle="Discover verified student engineers, contributors, and campus peers"
+          title={title}
+          subtitle={subtitle}
         />
 
         {/* Toast notification */}
@@ -334,7 +404,22 @@ export default function StudentPeoplePage() {
           <div className="px-3 sm:px-8 pb-8">
 
           {/* ──── Talent Grid ──── */}
-          {loading ? (
+          <label className="flex items-center justify-end gap-2 mb-3 text-xs text-gray-600">
+            Navigation
+            <select
+              value={navigationMode}
+              onChange={(event) => {
+                const mode = event.target.value;
+                setNavigationMode(mode);
+                localStorage.setItem("people-navigation", mode);
+              }}
+              className="rounded-lg border border-gray-200 bg-white px-2 py-1"
+            >
+              <option value="scroll">Infinite scroll</option>
+              <option value="pages">Numbered pages</option>
+            </select>
+          </label>
+          {loading && candidates.length === 0 ? (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 lg:gap-6">
               {[1, 2, 3, 4, 5, 6, 7, 8].map((sk) => (
                 <div
@@ -379,7 +464,7 @@ export default function StudentPeoplePage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 lg:gap-6">
-              {filteredCandidates.slice(0, visibleCount).map((candidate) => {
+              {shownCandidates.map((candidate) => {
                 const isStarred = starredIds.has(candidate.id);
 
                 return (
@@ -492,20 +577,19 @@ export default function StudentPeoplePage() {
                       {/* Chat & View Portfolio Buttons */}
                       <div className="flex items-center gap-2 self-end sm:self-auto shrink-0 w-full sm:w-auto">
                         <Link
-                          href={`/student/chats?user=${candidate.id}&name=${encodeURIComponent(candidate.name)}`}
+                          href={`${chatPath}?user=${candidate.id}&name=${encodeURIComponent(candidate.name)}`}
                           className="flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs whitespace-nowrap"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           <span>Chat</span>
                         </Link>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCandidate(candidate)}
+                        <Link
+                          href={portfolioHref(candidate.id)}
                           className="flex-1 sm:flex-none justify-center px-3 py-1.5 rounded-lg border border-[#E2E8F0] bg-[#C5F1EC] hover:bg-[#b0eae3] text-xs font-semibold text-[#475569] hover:text-[#0F172A] flex items-center gap-1 transition-all cursor-pointer shadow-xs whitespace-nowrap"
                         >
                           <span>Portfolio</span>
                           <ArrowRight className="w-3 h-3 text-[#475569]" strokeWidth={2} />
-                        </button>
+                        </Link>
                       </div>
                     </div>
                   </div>
@@ -515,8 +599,8 @@ export default function StudentPeoplePage() {
           )}
 
           {/* ──── Lazy Loading Indicator ──── */}
-          {visibleCount < filteredCandidates.length && (
-            <div className="flex justify-center items-center py-8">
+          {navigationMode === "scroll" && !pageError && (visibleCount < filteredCandidates.length || hasMorePeople) && (
+            <div ref={loadMoreRef} className="flex justify-center items-center py-8">
               <button
                 type="button"
                 onClick={() => setVisibleCount((prev) => prev + 6)}
@@ -526,6 +610,20 @@ export default function StudentPeoplePage() {
               </button>
             </div>
           )}
+          {navigationMode === "pages" && (pageCount > 1 || hasMorePeople) && (
+            <nav aria-label="People pages" className="flex flex-wrap justify-center gap-2 py-8">
+              {Array.from({ length: pageCount }, (_, index) => index + 1).map((page) => (
+                <button key={page} type="button" aria-current={page === currentPage ? "page" : undefined}
+                  className="px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs aria-[current=page]:border-[#4B9C93]"
+                  onClick={() => setVisiblePage(page)}>{page}</button>
+              ))}
+              {hasMorePeople && <button type="button" disabled={loading || pageError}
+                className="px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs"
+                onClick={() => setVisiblePage(pageCount + 1)}>Next</button>}
+            </nav>
+          )}
+          {pageError && <button type="button" className="block mx-auto my-4 text-xs text-[#4B9C93] underline"
+            onClick={() => { setLoading(true); setRetryCount((count) => count + 1); }}>Retry loading people</button>}
           </div>
         </main>
       </div>
@@ -696,8 +794,14 @@ export default function StudentPeoplePage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    showToast(`Candidate profile link copied to clipboard`);
+                  onClick={async () => {
+                    const url = new URL(portfolioHref(selectedCandidate.id), window.location.origin);
+                    try {
+                      await navigator.clipboard.writeText(url.href);
+                      showToast("Candidate profile link copied to clipboard");
+                    } catch {
+                      showToast("Could not copy. Open the portfolio to share its address.");
+                    }
                   }}
                   className="px-4 py-2 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
@@ -705,7 +809,7 @@ export default function StudentPeoplePage() {
                   <span>Share</span>
                 </button>
                 <Link
-                  href={`/student/chats?user=${selectedCandidate.id}&name=${encodeURIComponent(selectedCandidate.name)}`}
+                  href={`${chatPath}?user=${selectedCandidate.id}&name=${encodeURIComponent(selectedCandidate.name)}`}
                   className="px-5 py-2 bg-[#4B9C93] hover:bg-[#3d837b] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
                 >
                   <MessageSquare className="w-4 h-4" />
