@@ -373,7 +373,7 @@ function LoginFormContent() {
                 <path d="M9.99993 19.9999C12.6999 19.9999 14.9708 19.1124 16.6374 17.5499L13.6249 15.2082C12.7874 15.7707 11.7124 16.1041 9.99993 16.1041C7.3166 16.1041 5.0541 14.5916 4.18743 12.6499L1.0166 15.1166C2.6666 17.6499 6.09993 19.9999 9.99993 19.9999Z" fill="#EA4335" />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Sign in with Google
+                Continue with Google
               </span>
             </button>
           </>
