@@ -104,7 +104,7 @@ export const chatController = {
 
         // Find existing or create new conversation between sender and receiver
         conv = await Conversation.findOne({
-          participants: { $all: [senderId, receiverId] },
+          participants: { $all: [senderId, receiverId], $size: 2 },
         });
 
         if (!conv) {
@@ -137,7 +137,7 @@ export const chatController = {
 
       res.status(201).json({
         success: true,
-        data: message,
+        data: { message, conversationId: conv._id },
       });
     } catch (error) {
       next(error);

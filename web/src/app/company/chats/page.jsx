@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   MessageSquare,
   Send,
@@ -15,26 +16,58 @@ import DashboardHeader from "@/components/DashboardHeader";
 import { chatService } from "@/services/apiClient";
 
 export default function CompanyChatsPage() {
+  const searchParams = useSearchParams();
   const [convList, setConvList] = useState([]);
   const [activeConv, setActiveConv] = useState(null);
   const [inputText, setInputText] = useState("");
   const [chatMessages, setChatMessages] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const mapConversation = (conversation) => {
+    const person = conversation.otherUser || {};
+    return {
+      id: String(conversation.id || conversation._id),
+      receiverId: String(person._id || person.id || ""),
+      name: person.name || "Candidate",
+      avatar: person.profileIcon || `https://ui-avatars.com/api/?name=${encodeURIComponent(person.name || "Candidate")}&background=4B9C93&color=fff&size=100`,
+      college: person.college || "",
+      role: person.headline || "Student",
+      time: conversation.lastMessageAt ? new Date(conversation.lastMessageAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      lastMessage: conversation.lastMessage || "",
+      unread: Number(conversation.unread || 0),
+    };
+  };
+
+  const loadMessages = async (conversationId) => {
+    const result = await chatService.getMessages(conversationId);
+    const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
+    const currentId = String(currentUser._id || currentUser.id || "");
+    setChatMessages((Array.isArray(result) ? result : []).map((message) => ({
+      id: String(message._id || message.id),
+      sender: String(message.sender?._id || message.sender || "") === currentId ? "company" : "student",
+      text: message.text || "",
+      time: message.time || (message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""),
+    })));
+  };
 
   useEffect(() => {
     let isMounted = true;
     chatService.getConversations().then((res) => {
-      if (isMounted && res && Array.isArray(res) && res.length > 0) {
-        setConvList(res);
-        setActiveConv(res[0]);
-        setChatMessages(res[0].messages || []);
+      if (isMounted && Array.isArray(res)) {
+        const mapped = res.map(mapConversation);
+        setConvList(mapped);
+        const targetUser = searchParams.get("user");
+        const selected = mapped.find((conversation) => conversation.receiverId === targetUser) || mapped[0] || null;
+        setActiveConv(selected);
+        if (selected) loadMessages(selected.id).catch(() => {});
       }
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [searchParams]);
 
-  const handleSendMessage = (e) => {
+  const handleSendMessage = async (e) => {
     e.preventDefault();
     if (!inputText.trim()) return;
 
@@ -47,15 +80,18 @@ export default function CompanyChatsPage() {
     setChatMessages((prev) => [...prev, newMsg]);
     setInputText("");
 
-    if (activeConv) {
-      chatService.sendMessage(text, activeConv.id, activeConv.conversationId || activeConv.id);
-    }
+    if (activeConv) await chatService.sendMessage(text, activeConv.receiverId, activeConv.id).catch(() => {});
   };
 
   const handleSelectConversation = (conv) => {
     setActiveConv(conv);
-    setChatMessages(conv.messages || []);
+    setConvList((previous) => previous.map((item) => item.id === conv.id ? { ...item, unread: 0 } : item));
+    loadMessages(conv.id).catch(() => {});
   };
+
+  const visibleConversations = convList.filter((conversation) =>
+    [conversation.name, conversation.college, conversation.role].some((value) => String(value || "").toLowerCase().includes(searchQuery.toLowerCase()))
+  );
 
   return (
     <div className="min-h-screen bg-[#F7F9F9] flex">
@@ -80,6 +116,8 @@ export default function CompanyChatsPage() {
                   <Search className="w-4 h-4 text-gray-400 shrink-0" />
                   <input
                     type="text"
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
                     placeholder="Search candidate chats..."
                     className="w-full bg-transparent pl-2 text-xs text-gray-800 placeholder:text-gray-400 focus:outline-none"
                   />
@@ -87,12 +125,12 @@ export default function CompanyChatsPage() {
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-gray-50">
-                {convList.length === 0 ? (
+                {visibleConversations.length === 0 ? (
                   <div className="p-8 text-center text-xs text-gray-400">
                     No active candidate chats found.
                   </div>
                 ) : (
-                  convList.map((conv) => {
+                  visibleConversations.map((conv) => {
                     const active = activeConv?.id === conv.id;
                     return (
                       <button
@@ -145,7 +183,7 @@ export default function CompanyChatsPage() {
                     </div>
                   </div>
                   <Link
-                    href={`/company/applications?candidate=${activeConv.id}`}
+                    href={`/company/applications?candidate=${encodeURIComponent(activeConv.receiverId)}`}
                     className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[#E6F7F3] text-[#4B9C93] hover:bg-[#d8f3ec] transition-colors"
                   >
                     View Application
@@ -158,7 +196,7 @@ export default function CompanyChatsPage() {
                   const isCompany = msg.sender === "company";
                   return (
                     <div
-                      key={idx}
+                      key={msg.id || `${msg.time}-${idx}`}
                       className={`flex flex-col ${isCompany ? "items-end" : "items-start"}`}
                     >
                       <div
