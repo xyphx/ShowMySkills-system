@@ -130,13 +130,11 @@ export const chatController = {
         status: 'sent',
       });
 
-      conv.lastMessage = text;
-      conv.lastMessageAt = new Date();
-      conv.lastSender = senderId;
       const recipientKey = String(otherParticipantId);
-      conv.unreadCounts.set(recipientKey, Number(conv.unreadCounts.get(recipientKey) || 0) + 1);
-      conv.unreadCounts.set(String(senderId), 0);
-      await conv.save();
+      await Conversation.updateOne({ _id: conv._id }, {
+        $set: { lastMessage: text, lastMessageAt: new Date(), lastSender: senderId },
+        $inc: { [`unreadCounts.${recipientKey}`]: 1 },
+      });
 
       res.status(201).json({
         success: true,
