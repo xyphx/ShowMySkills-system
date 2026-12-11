@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRight } from "lucide-react";
+import { useState } from "react";
 
 /**
  * ReputationCard — Skill Reputation Score breakdown card.
@@ -9,6 +10,7 @@ import { ArrowRight } from "lucide-react";
  * and individual metric progress bars with labels/percentages.
  */
 export default function ReputationCard({ data }) {
+  const [showDetails, setShowDetails] = useState(false);
   return (
     <section
       id="reputation-card"
@@ -40,7 +42,7 @@ export default function ReputationCard({ data }) {
       </div>
 
       {/* ──── Metric Bars ──── */}
-      <div className="space-y-4">
+      <div id="reputation-details" hidden={!showDetails} className="space-y-4">
         {data?.metrics && data.metrics.length > 0 ? (
           data.metrics.map((metric) => (
             <div key={metric.label}>
@@ -64,20 +66,24 @@ export default function ReputationCard({ data }) {
             </div>
           ))
         ) : (
-          <p className="text-sm text-gray-400">No score metrics calculated yet.</p>
+          <p className="text-sm text-gray-400">
+            Your current score is {data.reputationScore} out of {data.reputationMax}. No detailed metrics are available yet.
+          </p>
         )}
       </div>
 
       {/* ──── View Details Link ──── */}
       <div className="flex justify-end mt-5 pt-4 border-t border-gray-50">
-        <a
-          href="#skills-card"
-          aria-label="View verified skills that contribute to your reputation score"
+        <button
+          type="button"
+          aria-expanded={showDetails}
+          aria-controls="reputation-details"
+          onClick={() => setShowDetails((visible) => !visible)}
           className="text-sm font-semibold text-[#4B9C93] hover:text-[#3d867e] flex items-center gap-1 transition-colors"
         >
-          View Details
+          {showDetails ? "Hide Details" : "View Details"}
           <ArrowRight className="w-4 h-4" />
-        </a>
+        </button>
       </div>
     </section>
   );
