@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import {
+  DEFAULT_PHONE_COUNTRY_CODE,
+  PHONE_COUNTRY_CODES,
   getCompletionBannerState,
   formatProfileData,
   getMissingStudentProfileFields,
+  parseProfilePhone,
   triggerCompletionAction,
+  validateAndFormatProfilePhone,
 } from "../web/src/features/profile/profileUtils.mjs";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
@@ -131,4 +135,87 @@ test("completion helper reports fields missing under the backend student policy"
     certifications: [{ name: "Certificate" }],
   });
   assert.deepEqual(complete, []);
+});
+
+test("student profile phone helpers default to +91, preserve existing numbers, and enforce country code", () => {
+  assert.equal(DEFAULT_PHONE_COUNTRY_CODE, "+91");
+  assert.equal(PHONE_COUNTRY_CODES[0]?.code, "+91");
+
+  // Empty phone defaults country code to +91 and stays optional on save
+  assert.deepEqual(parseProfilePhone(""), { countryCode: "+91", phoneNumber: "" });
+  assert.deepEqual(validateAndFormatProfilePhone("", ""), {
+    isValid: true,
+    value: "",
+    error: "",
+  });
+  assert.deepEqual(validateAndFormatProfilePhone("+91", "   "), {
+    isValid: true,
+    value: "",
+    error: "",
+  });
+
+  // Preserve saved phone numbers across +91, other known codes, custom codes, and legacy local numbers
+  assert.deepEqual(parseProfilePhone("+91 9876543210"), {
+    countryCode: "+91",
+    phoneNumber: "9876543210",
+  });
+  assert.deepEqual(parseProfilePhone("+919876543210"), {
+    countryCode: "+91",
+    phoneNumber: "9876543210",
+  });
+  assert.deepEqual(parseProfilePhone("+44 7700 900077"), {
+    countryCode: "+44",
+    phoneNumber: "7700 900077",
+  });
+  assert.deepEqual(parseProfilePhone("+971 50 123 4567"), {
+    countryCode: "+971",
+    phoneNumber: "50 123 4567",
+  });
+  assert.deepEqual(parseProfilePhone("+353 87 123 4567"), {
+    countryCode: "+353",
+    phoneNumber: "87 123 4567",
+  });
+  assert.deepEqual(parseProfilePhone("9876543210"), {
+    countryCode: "+91",
+    phoneNumber: "9876543210",
+  });
+
+  // Non-empty phone requires a non-empty country code
+  const missingCode = validateAndFormatProfilePhone("", "9876543210");
+  assert.equal(missingCode.isValid, false);
+  assert.equal(missingCode.value, "");
+  assert.match(missingCode.error, /country calling code/i);
+
+  // Saves selected calling code + number cleanly
+  assert.deepEqual(validateAndFormatProfilePhone("+44", "7700 900077"), {
+    isValid: true,
+    value: "+44 7700 900077",
+    error: "",
+  });
+  assert.deepEqual(validateAndFormatProfilePhone("+91", "9876543210"), {
+    isValid: true,
+    value: "+91 9876543210",
+    error: "",
+  });
+
+  // Rejects too-short phone numbers
+  const tooShort = validateAndFormatProfilePhone("+91", "123");
+  assert.equal(tooShort.isValid, false);
+  assert.match(tooShort.error, /7 to 15 digits/i);
+});
+
+test("student profile editor and settings render side-by-side country code and inline phone validation", async () => {
+  const editor = await read("../web/src/features/profile/ProfileEditor.jsx");
+  const settings = await read("../web/src/app/settings/page.jsx");
+
+  for (const source of [editor, settings]) {
+    assert.match(source, /parseProfilePhone/);
+    assert.match(source, /validateAndFormatProfilePhone/);
+    assert.match(source, /flex items-center gap-2/);
+    assert.match(source, /aria-label="Country calling code"/);
+    assert.match(source, /<option value="">Select code<\/option>/);
+    assert.match(source, /PHONE_COUNTRY_CODES\.map/);
+    assert.match(source, /min-w-0 flex-1/);
+    assert.match(source, /role="alert"/);
+  }
 });

@@ -34,6 +34,12 @@ import {
   buildProfileUpdatePayload,
   buildNotificationUpdatePayload,
 } from "@/features/settings/roleSettingsConfig.mjs";
+import {
+  DEFAULT_PHONE_COUNTRY_CODE,
+  PHONE_COUNTRY_CODES,
+  parseProfilePhone,
+  validateAndFormatProfilePhone,
+} from "@/features/profile/profileUtils.mjs";
 
 const TAB_ICONS = {
   profile: User,
@@ -73,6 +79,7 @@ export default function SettingsPage() {
   const [role, setRole] = useState(null);
   const [activeSessionCount, setActiveSessionCount] = useState(null);
   const [revokingSessions, setRevokingSessions] = useState(false);
+  const [studentPhoneError, setStudentPhoneError] = useState("");
 
   // Unified form state across roles (only role-relevant fields are rendered & sent)
   const [profile, setProfile] = useState({
@@ -83,6 +90,8 @@ export default function SettingsPage() {
     department: "",
     gradYear: "",
     phone: "",
+    phoneCountryCode: DEFAULT_PHONE_COUNTRY_CODE,
+    phoneNumber: "",
     location: "",
     bio: "",
     github: "",
@@ -175,6 +184,7 @@ export default function SettingsPage() {
         setActiveSessionCount(user.activeSessionCount);
       }
 
+      const parsedPhone = parseProfilePhone(user.phone);
       setProfile({
         name: user.name || "",
         email: user.email || "",
@@ -183,6 +193,8 @@ export default function SettingsPage() {
         gradYear: user.graduationYear ? user.graduationYear.toString() : "",
         headline: user.headline || "",
         phone: user.phone || "",
+        phoneCountryCode: parsedPhone.countryCode,
+        phoneNumber: parsedPhone.phoneNumber,
         location: user.location || "",
         bio: user.bio || "",
         github: user.githubUrl || user.github || "",
@@ -337,7 +349,22 @@ export default function SettingsPage() {
     e.preventDefault();
     if (!effectiveRole) return;
 
-    const payload = buildProfileUpdatePayload(effectiveRole, profile);
+    let profileToSave = profile;
+    if (effectiveRole === "student") {
+      setStudentPhoneError("");
+      const phoneValidation = validateAndFormatProfilePhone(
+        profile.phoneCountryCode,
+        profile.phoneNumber,
+      );
+      if (!phoneValidation.isValid) {
+        setStudentPhoneError(phoneValidation.error);
+        showBanner(phoneValidation.error, "error");
+        return;
+      }
+      profileToSave = { ...profile, phone: phoneValidation.value };
+    }
+
+    const payload = buildProfileUpdatePayload(effectiveRole, profileToSave);
     if (!payload.name || !String(payload.name).trim()) {
       showBanner("Display name cannot be empty.", "error");
       return;
@@ -1077,16 +1104,52 @@ export default function SettingsPage() {
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-gray-50 text-xs sm:text-sm text-gray-500 cursor-not-allowed"
                           />
                         </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        <div className="min-w-0">
+                          <label htmlFor="settings-student-phone" className="block text-xs font-semibold text-gray-700 mb-1">
                             Phone Number
                           </label>
-                          <input
-                            type="tel"
-                            value={profile.phone}
-                            onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
-                          />
+                          <div className="flex items-center gap-2">
+                            <select
+                              id="settings-student-country-code"
+                              aria-label="Country calling code"
+                              value={profile.phoneCountryCode}
+                              onChange={(e) => {
+                                setProfile({ ...profile, phoneCountryCode: e.target.value });
+                                if (studentPhoneError) setStudentPhoneError("");
+                              }}
+                              className={`w-[118px] sm:w-[134px] shrink-0 px-2.5 py-2.5 rounded-xl border bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400" : "border-gray-200"}`}
+                            >
+                              <option value="">Select code</option>
+                              {PHONE_COUNTRY_CODES.map((item) => (
+                                <option key={item.code} value={item.code}>
+                                  {item.label}
+                                </option>
+                              ))}
+                              {profile.phoneCountryCode &&
+                                !PHONE_COUNTRY_CODES.some((item) => item.code === profile.phoneCountryCode) && (
+                                  <option value={profile.phoneCountryCode}>{profile.phoneCountryCode}</option>
+                                )}
+                            </select>
+                            <input
+                              id="settings-student-phone"
+                              type="tel"
+                              inputMode="tel"
+                              aria-label="Phone number"
+                              maxLength={24}
+                              placeholder="98765 43210"
+                              value={profile.phoneNumber}
+                              onChange={(e) => {
+                                setProfile({ ...profile, phoneNumber: e.target.value });
+                                if (studentPhoneError) setStudentPhoneError("");
+                              }}
+                              className={`min-w-0 flex-1 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400 focus:border-red-500" : "border-gray-200"}`}
+                            />
+                          </div>
+                          {studentPhoneError && (
+                            <p role="alert" className="mt-1.5 text-xs font-medium text-red-600">
+                              {studentPhoneError}
+                            </p>
+                          )}
                         </div>
                       </div>
 
