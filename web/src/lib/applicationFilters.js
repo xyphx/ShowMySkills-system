@@ -121,6 +121,13 @@ export const isWithinDateAppliedRange = (
 export const sortApplications = (applications, sortBy = "recently_applied") => {
   return [...applications].sort((a, b) => {
     switch (sortBy) {
+      case "stage_forward":
+      case "stage_reverse": {
+        const order = tabs.indexOf(normalizeStatus(a.status)) - tabs.indexOf(normalizeStatus(b.status));
+        return (sortBy === "stage_reverse" ? -order : order) ||
+          (b.appliedAt || 0) - (a.appliedAt || 0) ||
+          String(a.id || "").localeCompare(String(b.id || ""));
+      }
       case "oldest_applied": {
         const diff = (a.appliedAt || 0) - (b.appliedAt || 0);
         if (diff !== 0) return diff;

@@ -295,7 +295,13 @@ export default function StudentApplicationsPage() {
                     onChange={(e) => setSortBy(e.target.value)}
                     className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#4B9C93] cursor-pointer"
                   >
-                    {(tabSortOptions[activeTab] || tabSortOptions.All).map((opt) => (
+                    {(activeTab === "All" ? [
+                      ...tabSortOptions.All,
+                      { value: "upcoming_interview", label: "Earliest interview first" },
+                      { value: "latest_interview", label: "Latest interview first" },
+                      { value: "stage_forward", label: "Stage: Applied → Rejected" },
+                      { value: "stage_reverse", label: "Stage: Rejected → Applied" },
+                    ] : tabSortOptions[activeTab]).map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
