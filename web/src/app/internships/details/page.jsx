@@ -6,7 +6,7 @@ import InternshipDetailClient from "../[id]/InternshipDetailClient";
 
 function PostingDetails() {
   const params = useSearchParams();
-  return <InternshipDetailClient id={params.get("id")} />;
+  return <InternshipDetailClient key={params.get("id")} id={params.get("id")} initialApply={params.get("apply") === "1"} />;
 }
 
 export default function PostingDetailsPage() {

@@ -28,7 +28,7 @@ import StudentApplicationPortal from "@/components/StudentApplicationPortal";
 import { apiRequest, internshipService, applicationService, tokenStorage } from "@/services/apiClient";
 import { formatStipend, formatWorkMode, formatLocation, normalizeOptionalText } from "@/lib/internshipDeck";
 
-export default function InternshipDetailClient({ id: propId }) {
+export default function InternshipDetailClient({ id: propId, initialApply = false }) {
   const routeParams = useParams();
   const internshipId = propId || routeParams?.id;
 
@@ -90,6 +90,8 @@ export default function InternshipDetailClient({ id: propId }) {
             if (existing) {
               setAlreadyApplied(true);
               setApplicationStatus(existing.status);
+            } else if (initialApply && tokenStorage.getAccessToken() && internshipData.status === "active" && !internshipData.applicationUrl) {
+              setShowApplyModal(true);
             }
           }
         }
@@ -104,7 +106,7 @@ export default function InternshipDetailClient({ id: propId }) {
     return () => {
       isMounted = false;
     };
-  }, [internshipId]);
+  }, [internshipId, initialApply]);
 
   const handleApplicationSubmitted = (createdApp) => {
     setAlreadyApplied(true);

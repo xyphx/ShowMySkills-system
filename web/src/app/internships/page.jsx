@@ -25,6 +25,7 @@ import {
 
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
+import CompanyLogo from "@/components/CompanyLogo";
 import InternshipCard from "@/features/internships/InternshipCard";
 import { tokenStorage } from "@/services/apiClient";
 import { createPageRequestRegistry } from "@/features/internships/feedUtils.mjs";
@@ -515,18 +516,6 @@ export default function InternshipsPage() {
     }
   };
 
-  // Accept / express interest from saved view
-  const handleAcceptFromSaved = async (internshipId, roleTitle) => {
-    try {
-      await saveInternshipAction(internshipId, "accepted");
-      showToast(`Interested in "${roleTitle}"`);
-      await fetchMyActions();
-      await fetchInternships(filters, false);
-    } catch (error) {
-      showToast(error.message || "Unable to accept internship.");
-    }
-  };
-
   // Apply the selected filters and search term.
   const handleApplyFilters = async () => {
     setShowFilters(false);
@@ -977,9 +966,6 @@ export default function InternshipsPage() {
                   <h2 className="text-xl font-bold text-gray-900">
                     Saved Internships
                   </h2>
-                  <p className="text-xs text-gray-500">
-                    Opportunities you bookmarked to review or apply later.
-                  </p>
                 </div>
                 <span className="text-xs font-semibold bg-[#E6F7F3] text-[#4B9C93] px-3 py-1 rounded-full">
                   {filteredSavedItems.length} Saved
@@ -995,20 +981,22 @@ export default function InternshipsPage() {
                 filteredSavedItems.map((item) => {
                   const intern = item.internship;
                   const isAccepted = item.decision === "accepted";
+                  const detailHref = `/internships/details?id=${encodeURIComponent(intern._id)}`;
+                  const recruiter = intern.postedBy?._id || intern.postedBy;
 
                   return (
                     <motion.div
                       key={intern._id}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className="bg-white rounded-2xl p-5 border border-gray-200 shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                      className="relative bg-white rounded-2xl p-5 border border-gray-200 shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
                     >
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-1">
                           <h3 className="font-bold text-gray-900 text-base truncate">
                             <Link
-                              href={`/student/internships/${intern._id}`}
-                              className="hover:text-[#4B9C93] transition-colors"
+                              href={detailHref}
+                              className="hover:text-[#4B9C93] transition-colors after:absolute after:inset-0 after:rounded-2xl"
                             >
                               {intern.role || "Internship"}
                             </Link>
@@ -1021,9 +1009,11 @@ export default function InternshipsPage() {
                           )}
                         </div>
 
-                        <p className="text-sm font-medium text-gray-600 mb-2">
+                        <div className="flex items-center gap-2 text-sm font-medium text-gray-600 mb-2">
+                          <CompanyLogo src={intern.companyLogo} companyName={intern.company || "Company"}
+                            className="w-6 h-6 rounded-md object-contain" fallbackClassName="w-6 h-6 rounded-md bg-teal-50 text-[#2b8a78] grid place-items-center text-[10px]" />
                           {intern.company || "Company"}
-                        </p>
+                        </div>
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-gray-500 mb-3">
                           <span className="inline-flex items-center gap-1">
@@ -1067,35 +1057,22 @@ export default function InternshipsPage() {
                       </div>
 
                       {/* Action buttons */}
-                      <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-                        {isAccepted ? (
+                      <div className="relative flex flex-wrap items-center gap-2 self-end sm:self-center">
+                        {isAccepted && (
                           <span className="text-xs font-semibold text-[#4B9C93] bg-[#E6F7F3] px-3.5 py-2 rounded-full flex items-center gap-1.5 border border-[#4B9C93]/20">
                             <CheckCircle className="w-4 h-4" />
                             Accepted
                           </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleAcceptFromSaved(intern._id, intern.role)
-                            }
-                            className="px-4 py-2 bg-[#4B9C93] text-white text-xs font-semibold rounded-full hover:bg-[#3d867e] active:scale-95 transition-all shadow-xs shadow-[#4B9C93]/20 flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Accept
-                          </button>
                         )}
-
-                        {intern.applicationUrl && (
-                          <a
-                            href={intern.applicationUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 text-gray-500 hover:text-gray-800 hover:bg-gray-100 border border-gray-200 rounded-full transition-all"
-                            title="Visit external application portal"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
+                        <Link href={`${detailHref}&apply=1`}
+                          className="px-4 py-2 bg-[#4B9C93] text-white text-xs font-semibold rounded-full hover:bg-[#3d867e]">
+                          Apply
+                        </Link>
+                        {recruiter && (
+                          <Link href={`/student/chats?${new URLSearchParams({ user: recruiter, name: intern.company || "Hiring Team" })}`}
+                            className="px-3 py-2 border border-gray-200 rounded-full text-xs font-semibold text-gray-600">
+                            Chat with Company
+                          </Link>
                         )}
 
                         <button
