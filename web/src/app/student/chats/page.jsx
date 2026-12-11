@@ -76,44 +76,25 @@ function ChatsContent() {
   useEffect(() => {
     let isMounted = true;
     chatService.getConversations().then((res) => {
-      if (isMounted && Array.isArray(res)) {
-        const mapped = res.map(toConversationView);
-        setConversations(mapped);
-        if (mapped[0]) setActiveChatId(mapped[0].id);
-      }
+      if (!isMounted || !Array.isArray(res)) return;
+      const mapped = res.map(toConversationView);
+      const existing = mapped.find((conversation) => conversation.receiverId === paramUserId);
+      const name = paramUserName || "Hiring Team";
+      const pending = paramUserId && !existing ? {
+        id: `pending-${paramUserId}`,
+        receiverId: paramUserId,
+        name,
+        role: "Member",
+        avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=4B9C93&color=fff&size=100`,
+        messages: [],
+      } : null;
+      setConversations(pending ? [pending, ...mapped] : mapped);
+      setActiveChatId(existing?.id || pending?.id || mapped[0]?.id || null);
+      setMobileViewChat(Boolean(paramUserId));
     }).catch(() => {});
     return () => {
       isMounted = false;
     };
-  }, []);
-
-  // Auto-select or create candidate thread if URL contains user & name params
-  useEffect(() => {
-    if (paramUserId) {
-      const existing = conversations.find((c) => c.receiverId === paramUserId || c.id === paramUserId);
-      if (existing) {
-        setActiveChatId(existing.id);
-        setMobileViewChat(true);
-      } else if (paramUserName) {
-        // Create new thread for candidate
-        const newThread = {
-          id: `pending-${paramUserId}`,
-          receiverId: paramUserId,
-          name: decodeURIComponent(paramUserName),
-          role: "Candidate",
-          college: "",
-          avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(decodeURIComponent(paramUserName))}&background=4B9C93&color=fff&size=100`,
-          score: 0,
-          online: false,
-          lastTime: "Just now",
-          unread: 0,
-          messages: [],
-        };
-        setConversations((prev) => [newThread, ...prev]);
-        setActiveChatId(newThread.id);
-        setMobileViewChat(true);
-      }
-    }
   }, [paramUserId, paramUserName]);
 
   useEffect(() => {

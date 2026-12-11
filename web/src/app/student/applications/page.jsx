@@ -141,6 +141,9 @@ export default function StudentApplicationsPage() {
               interviewDate: app.interviewDate || null,
               interviewTimestamp,
               stageNotes: app.notes || "Application submitted successfully.",
+              recruiterId: internObj?.postedBy?._id || internObj?.postedBy?.id ||
+                (typeof internObj?.postedBy === "string" ? internObj.postedBy : "") ||
+                app.company?._id || app.company,
               recruiterName: internObj?.postedBy?.name || "Hiring Team",
               recruiterRole: "Talent Acquisition",
               skillsMatched: internObj?.skills || [],
@@ -465,13 +468,13 @@ export default function StudentApplicationsPage() {
                             </span>
                           </button>
                         )}
-                        <Link
-                          href="/student/chats"
+                        {app.recruiterId && <Link
+                          href={`/student/chats?${new URLSearchParams({ user: app.recruiterId, name: app.recruiterName })}`}
                           className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                         >
                           <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
                           Chat Recruiter
-                        </Link>
+                        </Link>}
                         {app.internshipId ? (
                           <Link
                             href={`/internships/details?id=${encodeURIComponent(app.internshipId)}`}
