@@ -95,6 +95,7 @@ export default function InternshipsPage() {
     hasNextPage: false,
   });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const [emptyDeckReason, setEmptyDeckReason] = useState(null);
 
@@ -112,6 +113,7 @@ export default function InternshipsPage() {
   const [myActions, setMyActions] = useState([]);
   const [loadingActions, setLoadingActions] = useState(false);
   const requestedPages = useRef(createPageRequestRegistry());
+  const activeFeed = useRef({});
   const mounted = useRef(true);
 
   // Reject confirmation dialog for currently saved internships
@@ -152,6 +154,8 @@ export default function InternshipsPage() {
   const fetchInternships = useCallback(async (filterValues = {}, shouldShuffle = false) => {
     try {
       setLoading(true);
+      activeFeed.current = {};
+      setLoadMoreError(false);
       setApiError("");
       setButtonSwipeDirection(null);
 
@@ -251,9 +255,13 @@ export default function InternshipsPage() {
   // Load next batch when deck is running low
   const loadMoreInternships = useCallback(async () => {
     if (loadingMore || loading || !pagination.hasNextPage) return;
+    const feed = activeFeed.current;
+    if (feed.pending) return;
+    feed.pending = true;
 
     try {
       setLoadingMore(true);
+      setLoadMoreError(false);
       const nextPage = pagination.page + 1;
       const token = tokenStorage.getAccessToken();
       const statusSets = await fetchUserStatusSets(API_URL, token);
@@ -267,10 +275,11 @@ export default function InternshipsPage() {
 
       const url = `${API_URL}/internships${queryString ? `?${queryString}` : ""}`;
       const response = await fetch(url);
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("Unable to load the next page.");
 
       const data = await response.json();
-      if (!data.success || !Array.isArray(data.data)) return;
+      if (!data.success || !Array.isArray(data.data)) throw new Error("Invalid internship page.");
+      if (activeFeed.current !== feed) return;
 
       const nextPagination = data.pagination || {
         page: nextPage,
@@ -298,8 +307,10 @@ export default function InternshipsPage() {
 
       setPagination(nextPagination);
     } catch (error) {
+      if (activeFeed.current === feed) setLoadMoreError(true);
       console.warn("Failed to load more internships:", error);
     } finally {
+      feed.pending = false;
       setLoadingMore(false);
     }
   }, [pagination, loadingMore, loading, filters, searchQuery]);
@@ -316,6 +327,12 @@ export default function InternshipsPage() {
       card.skills.some((skill) => skill.toLowerCase().includes(query))
     );
   });
+
+  useEffect(() => {
+    if (activeTab === "Internships" && filteredCards.length <= 2 && !loadMoreError && !apiError) {
+      loadMoreInternships();
+    }
+  }, [activeTab, filteredCards.length, loadMoreError, apiError, loadMoreInternships]);
 
   // Filtered saved and accepted items
   const savedItems = myActions.filter(
@@ -399,9 +416,6 @@ export default function InternshipsPage() {
 
       setCards((previousCards) => {
         const remaining = previousCards.filter((card) => card.id !== activeCard.id);
-        if (remaining.length <= 2 && pagination.hasNextPage && !loadingMore) {
-          loadMoreInternships();
-        }
         return remaining;
       });
       fetchMyActions();
@@ -455,9 +469,6 @@ export default function InternshipsPage() {
 
       setCards((previousCards) => {
         const remaining = previousCards.filter((card) => card.id !== activeCard.id);
-        if (remaining.length <= 2 && pagination.hasNextPage && !loadingMore) {
-          loadMoreInternships();
-        }
         return remaining;
       });
       fetchMyActions();
@@ -489,9 +500,6 @@ export default function InternshipsPage() {
         const remaining = previousCards.filter(
           (card) => card.id !== rejectConfirmCard.id
         );
-        if (remaining.length <= 2 && pagination.hasNextPage && !loadingMore) {
-          loadMoreInternships();
-        }
         return remaining;
       });
 
@@ -795,7 +803,13 @@ export default function InternshipsPage() {
             <div className="w-full flex flex-col items-center justify-start sm:justify-center my-auto py-2 shrink-0 min-h-0">
               {/* Internship Swipe Deck */}
               <div className="relative w-full max-w-[360px] sm:max-w-[400px] md:max-w-[430px] lg:max-w-[450px] h-[410px] sm:h-[420px] md:h-[440px] max-h-[calc(100vh-230px)] mb-3 sm:mb-5 flex items-center justify-center shrink-0">
-                {loading || loadingMore ? (
+                {loadMoreError && !loading && !loadingMore && (
+                  <button type="button" onClick={loadMoreInternships}
+                    className="mb-3 text-xs font-semibold text-[#4B9C93] underline">
+                    Retry loading more internships
+                  </button>
+                )}
+                {loading || (loadingMore && filteredCards.length === 0) ? (
                   <div className="flex flex-col items-center gap-3 text-sm text-gray-500">
                     <div className="w-8 h-8 border-4 border-[#4B9C93]/20 border-t-[#4B9C93] rounded-full animate-spin" />
                     {isReloading ? "Reloading internships..." : loadingMore ? "Loading more internships..." : "Loading internships..."}
