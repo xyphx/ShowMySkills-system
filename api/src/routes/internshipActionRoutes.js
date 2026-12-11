@@ -8,6 +8,12 @@ import {
 const router = express.Router();
 
 router.use(authMiddleware);
+router.use((req, res, next) => {
+  if (req.user.role !== 'student') {
+    return res.status(403).json({ success: false, message: 'Student access is required.' });
+  }
+  return next();
+});
 
 /**
  * @openapi

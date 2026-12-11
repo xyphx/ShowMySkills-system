@@ -82,8 +82,8 @@ export const userController = {
   getUserById: async (req, res, next) => {
     try {
       const { id } = req.params;
-      const user = await userService.getUserById(id);
-      res.json({ success: true, data: user });
+      const profile = await userService.getUserById(id);
+      return res.json({ success: true, data: profile });
     } catch (error) {
       next(error);
     }

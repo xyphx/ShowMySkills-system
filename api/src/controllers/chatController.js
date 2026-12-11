@@ -30,7 +30,7 @@ export const chatController = {
           (p) => p._id.toString() !== userId
         ) || c.participants[0];
 
-        const unread = c.unreadCounts?.get?.(userId) || 0;
+        const unread = Number(c.unreadCounts?.get?.(userId) || 0);
 
         return {
           id: c._id,
@@ -104,7 +104,7 @@ export const chatController = {
 
         // Find existing or create new conversation between sender and receiver
         conv = await Conversation.findOne({
-          participants: { $all: [senderId, receiverId] },
+          participants: { $all: [senderId, receiverId], $size: 2 },
         });
 
         if (!conv) {
@@ -130,10 +130,11 @@ export const chatController = {
         status: 'sent',
       });
 
-      conv.lastMessage = text;
-      conv.lastMessageAt = new Date();
-      conv.lastSender = senderId;
-      await conv.save();
+      const recipientKey = String(otherParticipantId);
+      await Conversation.updateOne({ _id: conv._id }, {
+        $set: { lastMessage: text, lastMessageAt: new Date(), lastSender: senderId },
+        $inc: { [`unreadCounts.${recipientKey}`]: 1 },
+      });
 
       res.status(201).json({
         success: true,

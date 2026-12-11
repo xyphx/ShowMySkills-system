@@ -75,8 +75,8 @@ const userSchema = new mongoose.Schema(
     },
     phone: {
       type: String,
-      required: true,
       trim: true,
+      default: '',
     },
     password: {
       type: String,
@@ -356,6 +356,10 @@ const userSchema = new mongoose.Schema(
     twoFactorEnabled: {
       type: Boolean,
       default: false,
+    },
+    twoFactorConfirmedAt: {
+      type: Date,
+      select: false,
     },
     refreshTokens: [
       {

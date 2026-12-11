@@ -138,6 +138,7 @@ const internshipSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    applicationDeadline: Date,
     postedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

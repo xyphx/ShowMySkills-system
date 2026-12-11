@@ -7,5 +7,11 @@ import PeoplePage from "@/app/student/people/page";
  * Automatically utilizes Company mode for Sidebar & Header.
  */
 export default function CompanyPeopleRoute() {
-  return <PeoplePage />;
+  return (
+    <PeoplePage
+      chatPath="/company/chats"
+      title="Candidate Discovery"
+      subtitle="Discover and connect with verified student engineers"
+    />
+  );
 }

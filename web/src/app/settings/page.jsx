@@ -121,6 +121,9 @@ export default function SettingsPage() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [twoFactor, setTwoFactor] = useState(false);
+  const [factorChallenge, setFactorChallenge] = useState(null);
+  const [factorCode, setFactorCode] = useState("");
+  const [factorBusy, setFactorBusy] = useState(false);
 
   // Notification toggles
   const [notifs, setNotifs] = useState({
@@ -203,7 +206,6 @@ export default function SettingsPage() {
       });
       setProfileIcon(user.profileIcon || user.avatarUrl || "");
 
-      setTwoFactor(Boolean(user.twoFactorEnabled));
 
       if (user.notificationPreferences) {
         setNotifs((prev) => ({ ...prev, ...user.notificationPreferences }));
@@ -261,22 +263,22 @@ export default function SettingsPage() {
       const res = isCompany
         ? await uploadService.uploadCompanyLogo(file)
         : await uploadService.uploadAvatar(file);
-      const url = res?.data?.url || res?.url;
+      const avatarUrl = res?.data?.url || res?.url;
       const fileId = res?.data?.fileId || null;
-      if (url) {
-        setProfile((prev) => ({ ...prev, profileIcon: url }));
+      if (avatarUrl) {
+        setProfileIcon(avatarUrl);
         syncCachedUser(
           isCompany
             ? {
-                profileIcon: url,
+                profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
                 companyProfile: {
-                  logo: url,
+                  logo: avatarUrl,
                   ...(fileId ? { logoFileId: fileId } : {}),
                 },
               }
             : {
-                profileIcon: url,
+                profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
               }
         );
@@ -379,7 +381,6 @@ export default function SettingsPage() {
     setFeedback(null);
     try {
       const payload = {
-        twoFactorEnabled: twoFactor,
         ...(hasPasswordInput
           ? {
               currentPassword: passwords.current,
@@ -389,7 +390,7 @@ export default function SettingsPage() {
           : {}),
       };
       const res = await authService.updateSettings(payload);
-      syncCachedUser(res?.data || { twoFactorEnabled: twoFactor });
+      syncCachedUser(res?.data);
       if (hasPasswordInput) {
         setPasswords({ current: "", newPass: "", confirmPass: "" });
       }
@@ -431,6 +432,37 @@ export default function SettingsPage() {
     await authService.logout();
     if (typeof window !== "undefined") {
       window.location.href = "/login";
+    }
+  };
+
+  useEffect(() => {
+    if (!effectiveRole) return;
+    let active = true;
+    apiRequest("/auth/two-factor").then(({ data }) => {
+      if (active) setTwoFactor(Boolean(data?.twoFactorEnabled));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [effectiveRole]);
+
+  const handleTwoFactor = async () => {
+    if (factorBusy) return;
+    setFactorBusy(true);
+    const enabled = factorChallenge?.enabled ?? !twoFactor;
+    try {
+      const response = await authService.updateTwoFactor(enabled, factorChallenge?.id, factorCode);
+      if (response.data?.challengeId) {
+        setFactorChallenge({ enabled, id: response.data.challengeId });
+      } else {
+        setTwoFactor(response.data.twoFactorEnabled);
+        syncCachedUser(response.data);
+        setFactorChallenge(null);
+        setFactorCode("");
+        showBanner(enabled ? "Two-factor authentication enabled." : "Two-factor authentication disabled.", "success");
+      }
+    } catch (error) {
+      showBanner(error.message || "Could not verify the code.", "error");
+    } finally {
+      setFactorBusy(false);
     }
   };
 
@@ -1252,7 +1284,8 @@ export default function SettingsPage() {
                         type="button"
                         aria-pressed={twoFactor}
                         aria-label="Toggle Two-Factor Authentication"
-                        onClick={() => setTwoFactor((prev) => !prev)}
+                        disabled={factorBusy || Boolean(factorChallenge)}
+                        onClick={handleTwoFactor}
                         className={`w-12 h-6 rounded-full transition-colors cursor-pointer relative p-0.5 shrink-0 ${
                           twoFactor ? "bg-[#4B9C93]" : "bg-gray-300"
                         }`}
@@ -1267,6 +1300,20 @@ export default function SettingsPage() {
                   </div>
 
                   {/* Active Sessions Management */}
+                  {factorChallenge && (
+                    <div className="space-y-2">
+                      <label htmlFor="settings-two-factor" className="block text-xs font-semibold">
+                        Enter the six-digit code sent to your verified email
+                      </label>
+                      <input id="settings-two-factor" value={factorCode} maxLength={6} inputMode="numeric" autoComplete="one-time-code"
+                        onChange={(event) => setFactorCode(event.target.value)}
+                        className="rounded-xl border border-gray-200 px-3 py-2 text-sm" />
+                      <button type="button" onClick={handleTwoFactor} disabled={factorBusy || !/^[0-9]{6}$/.test(factorCode)}
+                        className="ml-2 text-xs font-semibold text-teal-700 disabled:opacity-50">Confirm</button>
+                      <button type="button" disabled={factorBusy} onClick={() => { setFactorChallenge(null); setFactorCode(""); }}
+                        className="ml-2 text-xs text-gray-600">Cancel</button>
+                    </div>
+                  )}
                   <div className="pt-6 border-t border-gray-100">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="flex items-start gap-3">

@@ -25,10 +25,10 @@ import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import CompanyLogo from "@/components/CompanyLogo";
 import StudentApplicationPortal from "@/components/StudentApplicationPortal";
-import { internshipService, applicationService } from "@/services/apiClient";
+import { apiRequest, internshipService, applicationService, tokenStorage } from "@/services/apiClient";
 import { formatStipend, formatWorkMode, formatLocation, normalizeOptionalText } from "@/lib/internshipDeck";
 
-export default function InternshipDetailClient({ id: propId }) {
+export default function InternshipDetailClient({ id: propId, initialApply = false }) {
   const routeParams = useParams();
   const internshipId = propId || routeParams?.id;
 
@@ -56,13 +56,22 @@ export default function InternshipDetailClient({ id: propId }) {
     let isMounted = true;
     setLoading(true);
     setError(null);
+    setAlreadyApplied(false);
+    setApplicationStatus(null);
+    setIsBookmarked(false);
 
     Promise.all([
       internshipService.getById(internshipId).catch(() => null),
       applicationService.getMyApplications().catch(() => []),
+      tokenStorage.getAccessToken()
+        ? apiRequest("/internship-actions/my-actions").catch(() => null)
+        : null,
     ])
-      .then(([internshipData, myApps]) => {
+      .then(([internshipData, myApps, actions]) => {
         if (!isMounted) return;
+        setIsBookmarked(Boolean(actions?.data?.some((action) =>
+          action.saved && String(action.internship?._id || action.internship) === String(internshipId)
+        )));
 
         if (!internshipData) {
           setError("Internship not found or no longer available.");
@@ -81,6 +90,8 @@ export default function InternshipDetailClient({ id: propId }) {
             if (existing) {
               setAlreadyApplied(true);
               setApplicationStatus(existing.status);
+            } else if (initialApply && tokenStorage.getAccessToken() && internshipData.status === "active" && !internshipData.applicationUrl) {
+              setShowApplyModal(true);
             }
           }
         }
@@ -95,7 +106,7 @@ export default function InternshipDetailClient({ id: propId }) {
     return () => {
       isMounted = false;
     };
-  }, [internshipId]);
+  }, [internshipId, initialApply]);
 
   const handleApplicationSubmitted = (createdApp) => {
     setAlreadyApplied(true);
@@ -106,8 +117,10 @@ export default function InternshipDetailClient({ id: propId }) {
   const handleBookmark = async () => {
     if (!internshipId) return;
     try {
-      await internshipService.toggleBookmark(internshipId);
-      setIsBookmarked((prev) => !prev);
+      const result = await apiRequest(`/internship-actions/${encodeURIComponent(internshipId)}/action`, "POST", {
+        action: isBookmarked ? "unsaved" : "saved",
+      });
+      setIsBookmarked(Boolean(result.data?.saved));
       showToast(isBookmarked ? "Removed from bookmarks" : "Bookmarked for later!");
     } catch (err) {
       showToast(err.message || "Action failed.");
@@ -174,8 +187,9 @@ export default function InternshipDetailClient({ id: propId }) {
                     ? "border-[#4B9C93] bg-teal-50 text-[#4B9C93]"
                     : "border-slate-200 bg-white hover:bg-slate-50 text-slate-600"
                 }`}
-                title="Bookmark Internship"
-                aria-label="Bookmark Internship"
+                title={isBookmarked ? "Unsave internship" : "Save internship"}
+                aria-label={isBookmarked ? "Unsave internship" : "Save internship"}
+                aria-pressed={isBookmarked}
               >
                 <Bookmark className="w-4 h-4" />
               </button>
@@ -325,6 +339,11 @@ export default function InternshipDetailClient({ id: propId }) {
 
                     <span className="text-[11px] text-slate-400">
                       Posted on {internship.createdAt ? new Date(internship.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "Recently"}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Application deadline: {internship.applicationDeadline && !Number.isNaN(Date.parse(internship.applicationDeadline))
+                        ? new Date(internship.applicationDeadline).toLocaleDateString()
+                        : "Not specified"}
                     </span>
                   </div>
                 </div>

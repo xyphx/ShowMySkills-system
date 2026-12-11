@@ -17,10 +17,17 @@ import {
   CheckCircle2,
   ExternalLink,
   Building2,
+  ChevronDown,
 } from "lucide-react";
 import { useSidebar } from "@/context/SidebarContext";
 import { notificationService, authService, tokenStorage } from "@/services/apiClient";
 import { getUserRole, useAuth } from "@/hooks/useAuth";
+import { NotificationList } from "@/features/notifications/NotificationList.mjs";
+import {
+  markNotificationRead,
+  markNotificationsRead,
+  uniqueNotifications,
+} from "@/features/notifications/notificationUtils.mjs";
 
 export default function DashboardHeader({
   title,
@@ -74,7 +81,12 @@ export default function DashboardHeader({
 
   const handleMarkAllRead = () => {
     setNotifications((previous) => markNotificationsRead(previous));
-    notificationService.markRead();
+    notificationService.markRead().catch(() => {});
+  };
+
+  const handleMarkRead = (notificationId) => {
+    setNotifications((previous) => markNotificationRead(previous, notificationId));
+    notificationService.markRead(notificationId).catch(() => {});
   };
 
   // Handle role sign-out and session cleanup, redirecting to public landing page (/)
@@ -120,9 +132,12 @@ export default function DashboardHeader({
     ? "student"
     : null;
   const userRole = getUserRole(user);
+  const companyName = userRole === "company"
+    ? user.companyProfile?.companyName?.trim() || user.name?.trim()
+    : null;
   const role = authResolved && !hasSession
     ? "guest"
-    : userRole || routeRole;
+    : routeRole === "company" ? "company" : userRole || routeRole;
 
   const displayTitle =
     title ||
@@ -131,7 +146,7 @@ export default function DashboardHeader({
       : role === "guest"
       ? "Explore Opportunities"
       : role === "company"
-      ? (user?.companyProfile?.companyName ? `Welcome back, ${user.companyProfile.companyName}` : (user?.name ? `Welcome back, ${user.name}` : "Welcome back"))
+      ? (companyName ? `Welcome back, ${companyName}` : "Welcome back")
       : role === "admin"
       ? "Admin Command Center"
       : role === "college"
@@ -247,6 +262,15 @@ export default function DashboardHeader({
                       onMarkRead={handleMarkRead}
                     />
                   </div>
+                  <div className="pt-2 text-center border-t border-gray-100 mt-1">
+                    <Link
+                      href="/activity"
+                      onClick={() => setShowNotifications(false)}
+                      className="text-xs font-semibold text-[#4B9C93] hover:underline"
+                    >
+                      View all activity
+                    </Link>
+                  </div>
                 </div>
               )}
             </div>
@@ -254,9 +278,13 @@ export default function DashboardHeader({
             {/* Interactive Company Avatar & Profile Dropdown */}
             <div className="relative" ref={profileRef}>
               <button
-                onClick={() => setShowProfileMenu((prev) => !prev)}
+                type="button"
+                onClick={() => {
+                  setShowProfileMenu(false);
+                  router.push("/company/profile");
+                }}
                 id="header-avatar-btn"
-                aria-label="Company Profile Menu"
+                aria-label="Open company profile"
                 className="w-9 h-9 rounded-full bg-[#1F2937] text-white flex items-center justify-center text-xs font-bold cursor-pointer hover:ring-2 hover:ring-gray-700/30 transition-all shadow-xs"
               >
                 {user?.companyProfile?.companyName
@@ -264,6 +292,15 @@ export default function DashboardHeader({
                   : user?.name
                   ? user.name.charAt(0).toUpperCase()
                   : "CO"}
+              </button>
+              <button
+                type="button"
+                aria-label="Company account menu"
+                aria-expanded={showProfileMenu}
+                onClick={() => setShowProfileMenu((previous) => !previous)}
+                className="absolute -bottom-1 -right-1 rounded-full bg-white border border-slate-200 text-slate-700 p-0.5"
+              >
+                <ChevronDown className="w-3 h-3" />
               </button>
 
               {/* Profile Dropdown Menu */}
@@ -469,7 +506,7 @@ export default function DashboardHeader({
 
                   <div className="pt-2 text-center border-t border-gray-100 mt-1">
                     <Link
-                      href="/student/chats"
+                      href="/activity"
                       onClick={() => setShowNotifications(false)}
                       className="text-xs font-semibold text-[#4B9C93] hover:underline"
                     >

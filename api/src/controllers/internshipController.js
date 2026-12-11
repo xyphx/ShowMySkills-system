@@ -8,6 +8,12 @@ import {
   updateCompanyDefaultQuestions,
 } from '../services/internshipService.js';
 import { storageService } from '../services/storageService.js';
+import Application from '../models/Application.js';
+import Notification from '../models/Notification.js';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+
+const presentationFields = new Set(['description', 'posterImage', 'posterImageFileId']);
 
 export const listInternships = async (req, res, next) => {
   try {
@@ -140,7 +146,60 @@ export const updateExistingInternship = async (req, res, next) => {
       updateBody.posterImageFileId = '';
     }
 
+    const requestedFields = Object.keys(updateBody);
+    const hasApplicants = existing.applicantsCount > 0 ||
+      (actorRole === 'company' && await Application.exists({ internship: existing._id }));
+    if (actorRole === 'company' && hasApplicants) {
+      const lockedFields = requestedFields.filter((field) =>
+        !presentationFields.has(field) && field !== 'status' &&
+        !isDeepStrictEqual(updateBody[field], existing[field])
+      );
+      if (lockedFields.length) {
+        return res.status(409).json({
+          success: false,
+          message: 'This posting has applicants. Only the poster and description corrections can be edited.',
+          lockedFields,
+        });
+      }
+      if ('status' in updateBody && !['active', 'closed'].includes(updateBody.status)) {
+        return res.status(409).json({ success: false, message: 'Only closing and reopening are available for this posting.' });
+      }
+    }
+
     const updated = await updateInternship(req.params.id, updateBody);
+    const editedFields = [
+      ['description', 'description'],
+      ['posterImage', 'poster image'],
+      ['status', 'posting availability'],
+    ].filter(([field]) => field in updateBody && String(existing[field] || '') !== String(updated[field] || ''));
+
+    if (actorRole === 'company' && hasApplicants && editedFields.length) {
+      const editKey = createHash('sha256').update(JSON.stringify([
+        String(existing._id),
+        existing.updatedAt,
+        editedFields.map(([field]) => [field, updated[field]]),
+      ])).digest('hex');
+      const recipients = await Application.distinct('student', { internship: existing._id });
+      if (recipients.length) {
+        await Notification.bulkWrite(recipients.map((user) => ({
+          updateOne: {
+            filter: { user, editKey },
+            update: { $setOnInsert: {
+              user,
+              editKey,
+              title: 'Internship posting updated',
+              desc: `${updated.company} updated the ${editedFields.map(([, label]) => label).join(' and ')} for ${updated.role}.`,
+              link: `/internships/details?id=${existing._id}`,
+              type: 'application',
+              unread: true,
+            } },
+            upsert: true,
+          },
+        })), { ordered: false }).catch((error) => {
+          if (!error.writeErrors?.length || error.writeErrors.some((item) => item.code !== 11000)) throw error;
+        });
+      }
+    }
 
     const posterWasReplacedOrCleared =
       existing.posterImageFileId &&

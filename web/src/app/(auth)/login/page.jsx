@@ -55,6 +55,8 @@ function LoginFormContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [challengeId, setChallengeId] = useState(null);
+  const [factorCode, setFactorCode] = useState("");
   const [isHydrated, setIsHydrated] = useState(false);
   const submittingRef = useRef(false);
   const emailInputRef = useRef(null);
@@ -77,6 +79,8 @@ function LoginFormContent() {
 
   const handleRoleChange = (role) => {
     setActiveRole(role);
+    setChallengeId(null);
+    setFactorCode("");
     setError("");
   };
 
@@ -92,7 +96,14 @@ function LoginFormContent() {
     const submittedPassword = password || passwordInputRef.current?.value || "";
 
     try {
-      const res = await authService.login(normalizedEmail, submittedPassword, activeRole);
+      const res = await authService.login(normalizedEmail, submittedPassword, activeRole,
+        challengeId ? { challengeId, code: factorCode } : {});
+      if (res?.data?.requiresTwoFactor) {
+        setChallengeId(res.data.challengeId);
+        submittingRef.current = false;
+        setLoading(false);
+        return;
+      }
       const targetRoute = getUserDashboardPath(res?.data) || config.dashboardRoute;
       router.push(targetRoute);
     } catch (err) {
@@ -104,7 +115,9 @@ function LoginFormContent() {
       const rawMsg = err?.data?.message || err?.message || "";
       const lowerMsg = String(rawMsg).toLowerCase();
 
-      if (
+      if (challengeId && status === 400) {
+        setError(rawMsg || "The verification code is invalid or expired.");
+      } else if (
         status === 403 ||
         err?.data?.code === "ROLE_MISMATCH" ||
         lowerMsg.includes("not registered as") ||
@@ -306,6 +319,17 @@ function LoginFormContent() {
             </div>
           </div>
 
+          {challengeId && (
+            <div className="space-y-2">
+              <label htmlFor="login-two-factor" className="block text-xs font-semibold">Code sent to your verified email</label>
+              <input id="login-two-factor" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required
+                value={factorCode} onChange={(event) => setFactorCode(event.target.value)}
+                className="w-full h-[46px] rounded-xl border border-gray-200 px-4" />
+              <button type="button" className="text-xs text-teal-700 underline" onClick={() => { setChallengeId(null); setFactorCode(""); setError(""); }}>
+                Request a new code
+              </button>
+            </div>
+          )}
           {error && <p className="text-xs text-red-500 font-medium">{error}</p>}
 
           {/* Submit Log In Button */}
@@ -316,7 +340,7 @@ function LoginFormContent() {
               id="login-submit-btn"
               className="w-full h-[46px] rounded-xl bg-[#009689] hover:bg-[#007e73] active:scale-[0.99] text-white font-bold text-base shadow-sm transition-all cursor-pointer flex items-center justify-center disabled:opacity-70"
             >
-              {loading ? "Logging In..." : "Log In"}
+              {loading ? "Logging In..." : challengeId ? "Verify and log in" : "Log In"}
             </button>
           </div>
         </form>
@@ -349,7 +373,7 @@ function LoginFormContent() {
                 <path d="M9.99993 19.9999C12.6999 19.9999 14.9708 19.1124 16.6374 17.5499L13.6249 15.2082C12.7874 15.7707 11.7124 16.1041 9.99993 16.1041C7.3166 16.1041 5.0541 14.5916 4.18743 12.6499L1.0166 15.1166C2.6666 17.6499 6.09993 19.9999 9.99993 19.9999Z" fill="#EA4335" />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Sign in with Google
+                Continue with Google
               </span>
             </button>
           </>

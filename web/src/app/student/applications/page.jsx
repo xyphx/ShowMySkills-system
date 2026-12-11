@@ -141,6 +141,9 @@ export default function StudentApplicationsPage() {
               interviewDate: app.interviewDate || null,
               interviewTimestamp,
               stageNotes: app.notes || "Application submitted successfully.",
+              recruiterId: internObj?.postedBy?._id || internObj?.postedBy?.id ||
+                (typeof internObj?.postedBy === "string" ? internObj.postedBy : "") ||
+                app.company?._id || app.company,
               recruiterName: internObj?.postedBy?.name || "Hiring Team",
               recruiterRole: "Talent Acquisition",
               skillsMatched: internObj?.skills || [],
@@ -292,7 +295,13 @@ export default function StudentApplicationsPage() {
                     onChange={(e) => setSortBy(e.target.value)}
                     className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#4B9C93] cursor-pointer"
                   >
-                    {(tabSortOptions[activeTab] || tabSortOptions.All).map((opt) => (
+                    {(activeTab === "All" ? [
+                      ...tabSortOptions.All,
+                      { value: "upcoming_interview", label: "Earliest interview first" },
+                      { value: "latest_interview", label: "Latest interview first" },
+                      { value: "stage_forward", label: "Stage: Applied → Rejected" },
+                      { value: "stage_reverse", label: "Stage: Rejected → Applied" },
+                    ] : tabSortOptions[activeTab]).map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
@@ -465,16 +474,16 @@ export default function StudentApplicationsPage() {
                             </span>
                           </button>
                         )}
-                        <Link
-                          href="/student/chats"
+                        {app.recruiterId && <Link
+                          href={`/student/chats?${new URLSearchParams({ user: app.recruiterId, name: app.recruiterName })}`}
                           className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                         >
                           <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
                           Chat Recruiter
-                        </Link>
+                        </Link>}
                         {app.internshipId ? (
                           <Link
-                            href={`/internships/${app.internshipId}`}
+                            href={`/internships/details?id=${encodeURIComponent(app.internshipId)}`}
                             className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                           >
                             View Posting

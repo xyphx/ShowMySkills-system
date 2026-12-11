@@ -40,11 +40,17 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    editKey: String,
   },
   {
     timestamps: true,
   }
 );
+
+notificationSchema.index({ user: 1, editKey: 1 }, {
+  unique: true,
+  partialFilterExpression: { editKey: { $exists: true } },
+});
 
 export const Notification =
   mongoose.models.Notification || mongoose.model('Notification', notificationSchema);

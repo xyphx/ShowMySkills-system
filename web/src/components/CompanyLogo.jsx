@@ -28,17 +28,14 @@ export default function CompanyLogo({
   className = "w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0",
   fallbackClassName = "w-12 h-12 rounded-xl border border-slate-200 shrink-0 bg-teal-50 text-[#2b8a78] flex items-center justify-center font-bold text-sm tracking-wider select-none",
 }) {
-  const [imageError, setImageError] = useState(false);
+  const [failedSource, setFailedSource] = useState(null);
+  const source = typeof src === "string" ? src.trim() : "";
   const initials = getCompanyInitials(companyName);
 
-  const isValidSrc =
-    Boolean(src) &&
-    typeof src === "string" &&
-    src.trim() !== "" &&
-    src !== "null" &&
-    src !== "undefined";
+  const isValidSrc = /^https?:\/\//i.test(source) ||
+    (source.startsWith("/") && !source.startsWith("//"));
 
-  if (!isValidSrc || imageError) {
+  if (!isValidSrc || failedSource === source) {
     return (
       <div
         role="img"
@@ -52,9 +49,9 @@ export default function CompanyLogo({
 
   return (
     <img
-      src={src}
+      src={source}
       alt={`${companyName} logo`}
-      onError={() => setImageError(true)}
+      onError={() => setFailedSource(source)}
       className={className}
     />
   );
