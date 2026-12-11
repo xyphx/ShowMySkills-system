@@ -87,6 +87,35 @@ const router = Router();
  *         description: Rate limit exceeded (too many login attempts)
  */
 router.post('/login', authRateLimiter, validateLogin, authController.login);
+/**
+ * @openapi
+ * /api/auth/two-factor:
+ *   post:
+ *     summary: Request or confirm an email code for a two-factor settings change
+ *     tags: [Authentication]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [enabled]
+ *             properties:
+ *               enabled: { type: boolean }
+ *               challengeId: { type: string }
+ *               code: { type: string, pattern: '^[0-9]{6}$' }
+ *     responses:
+ *       200:
+ *         description: Code sent when no challenge ID is supplied, or settings updated after a valid code.
+ *       400:
+ *         description: Invalid or expired code.
+ *       403:
+ *         description: Account email must be verified.
+ *       503:
+ *         description: Verification email could not be delivered.
+ */
 router.post('/two-factor', authMiddleware, authRateLimiter, authController.updateTwoFactor);
 
 /**

@@ -843,7 +843,7 @@ export const userService = {
 
   verifyEmailOtp: async (email, otp) => {
     const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).select('+twoFactorConfirmedAt');
 
     if (!user) {
       const error = new Error('User not found');
@@ -873,6 +873,10 @@ export const userService = {
     user.emailVerificationOtp = null;
     user.emailVerificationOtpExpires = null;
 
+    if (user.twoFactorEnabled && user.twoFactorConfirmedAt) {
+      await user.save({ validateModifiedOnly: true });
+      return { signInRequired: true };
+    }
     const tokens = await generateTokenPair(user);
 
     const userResponse = user.toObject();
