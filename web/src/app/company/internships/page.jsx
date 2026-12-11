@@ -606,9 +606,11 @@ export default function CompanyInternshipsPage() {
   };
 
   // Save Edit
+  const editLocked = Number(editModal.internship?.applicantsCount || 0) > 0;
+
   const handleSaveEdit = async (e) => {
     e.preventDefault();
-    const { errors, isValid } = validateForm(editModal);
+    const { errors, isValid } = editLocked ? { errors: {}, isValid: true } : validateForm(editModal);
 
     if (!isValid) {
       setEditModal((prev) => ({ ...prev, errors }));
@@ -618,7 +620,11 @@ export default function CompanyInternshipsPage() {
     setEditModal((prev) => ({ ...prev, saving: true }));
     const id = editModal.internship._id || editModal.internship.id;
     const companyName = editModal.internship.company || currentUser?.companyProfile?.companyName || "My Company";
-    const payload = buildPayload(editModal, companyName);
+    const payload = editLocked ? {
+      description: editModal.description.trim(),
+      posterImage: editModal.posterImage || "",
+      posterImageFileId: editModal.posterImageFileId || "",
+    } : buildPayload(editModal, companyName);
 
     try {
       const updated = await internshipService.update(id, payload);
@@ -1347,6 +1353,12 @@ href={`/internships/details?id=${encodeURIComponent(id)}`}
                 </div>
               )}
 
+              {editLocked && (
+                <p className="text-xs text-slate-600">
+                  This posting has applicants. Its terms and screening questions are locked. You can update the poster and correct the description.
+                </p>
+              )}
+              <fieldset disabled={editLocked} className="space-y-4 disabled:opacity-60">
               {/* Role Title */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1789,6 +1801,7 @@ href={`/internships/details?id=${encodeURIComponent(id)}`}
                 )}
               </div>
 
+              </fieldset>
               {/* Optional Poster Image Upload */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">
@@ -1866,6 +1879,7 @@ href={`/internships/details?id=${encodeURIComponent(id)}`}
                 />
               </div>
 
+              <fieldset disabled={editLocked} className="disabled:opacity-60">
               {/* Posting-Specific Application Questions */}
               <CompanyQuestionBuilder
                 title="Posting Application Questions"
@@ -1890,6 +1904,7 @@ href={`/internships/details?id=${encodeURIComponent(id)}`}
                 }
               />
 
+              </fieldset>
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
