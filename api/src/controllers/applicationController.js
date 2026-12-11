@@ -2,6 +2,7 @@ import Application from '../models/Application.js';
 import Internship from '../models/Internship.js';
 import Notification from '../models/Notification.js';
 import User from '../models/User.js';
+import mongoose from 'mongoose';
 import {
   normalizeAndValidateOptionalUrl,
   validateAndSnapshotSubmission,
@@ -283,6 +284,10 @@ export const applicationController = {
     try {
       const { id } = req.params;
       const { status, notes, interviewDate } = req.body;
+
+      if (!mongoose.isValidObjectId(id)) {
+        return res.status(400).json({ success: false, message: 'Invalid application ID' });
+      }
 
       if (!['company', 'admin'].includes(req.user.role)) {
         return res.status(403).json({
