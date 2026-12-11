@@ -20,46 +20,6 @@ const RESEND_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 const SAFE_USER_SELECT = '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
 
-async function resolveActorContext(userId, options = {}) {
-  const existingUser = await User.findById(userId);
-  if (!existingUser) {
-    const error = new Error('User not found');
-    error.statusCode = 404;
-    throw error;
-  }
-  return { existingUser, actorRole: existingUser.role || options.actorRole || null };
-}
-
-async function applyPasswordChangeIfRequested(userId, data, existingUser = null) {
-  const currentPass = data.currentPassword ?? data.passwords?.current;
-  const newPass = data.newPassword ?? data.passwords?.newPass;
-  const confirmPass = data.confirmPassword ?? data.passwords?.confirmPass;
-  if (!currentPass && !newPass && !confirmPass) return;
-  if (!currentPass || !newPass || (confirmPass !== undefined && confirmPass !== newPass)) {
-    const error = new Error(confirmPass !== undefined && confirmPass !== newPass ? 'New password and confirmation do not match' : 'Current password and new password are required');
-    error.statusCode = 400;
-    throw error;
-  }
-  if (String(newPass).length < 6) {
-    const error = new Error('New password must be at least 6 characters');
-    error.statusCode = 400;
-    throw error;
-  }
-  const user = existingUser || await User.findById(userId);
-  if (!user) {
-    const error = new Error('User not found');
-    error.statusCode = 404;
-    throw error;
-  }
-  if (!(await bcrypt.compare(currentPass, user.password))) {
-    const error = new Error('Current password is incorrect');
-    error.statusCode = 400;
-    throw error;
-  }
-  user.password = await bcrypt.hash(newPass, 10);
-  await user.save();
-}
-
 // Use positive projections for profile reads so newly added account/security
 // fields are never exposed by these APIs by default.
 const AUTHENTICATED_PROFILE_FIELDS = [
@@ -400,9 +360,6 @@ export const generateTokenPair = async (user) => {
     token: accessToken, // backward compatibility
   };
 };
-
-const SAFE_USER_SELECT =
-  '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
 
 async function resolveActorContext(userId, options = {}) {
   const isFindByIdMocked = User.findById !== mongoose.Model.findById;
