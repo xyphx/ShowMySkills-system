@@ -9,6 +9,8 @@ import {
 } from '../services/internshipService.js';
 import { storageService } from '../services/storageService.js';
 import Application from '../models/Application.js';
+import Notification from '../models/Notification.js';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 const presentationFields = new Set(['description', 'posterImage', 'posterImageFileId']);
@@ -165,6 +167,39 @@ export const updateExistingInternship = async (req, res, next) => {
     }
 
     const updated = await updateInternship(req.params.id, updateBody);
+    const editedFields = [
+      ['description', 'description'],
+      ['posterImage', 'poster image'],
+      ['status', 'posting availability'],
+    ].filter(([field]) => field in updateBody && String(existing[field] || '') !== String(updated[field] || ''));
+
+    if (actorRole === 'company' && hasApplicants && editedFields.length) {
+      const editKey = createHash('sha256').update(JSON.stringify([
+        String(existing._id),
+        existing.updatedAt,
+        editedFields.map(([field]) => [field, updated[field]]),
+      ])).digest('hex');
+      const recipients = await Application.distinct('student', { internship: existing._id });
+      if (recipients.length) {
+        await Notification.bulkWrite(recipients.map((user) => ({
+          updateOne: {
+            filter: { user, editKey },
+            update: { $setOnInsert: {
+              user,
+              editKey,
+              title: 'Internship posting updated',
+              desc: `${updated.company} updated the ${editedFields.map(([, label]) => label).join(' and ')} for ${updated.role}.`,
+              link: `/internships/details?id=${existing._id}`,
+              type: 'application',
+              unread: true,
+            } },
+            upsert: true,
+          },
+        })), { ordered: false }).catch((error) => {
+          if (!error.writeErrors?.length || error.writeErrors.some((item) => item.code !== 11000)) throw error;
+        });
+      }
+    }
 
     const posterWasReplacedOrCleared =
       existing.posterImageFileId &&
