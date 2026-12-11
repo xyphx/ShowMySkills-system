@@ -21,6 +21,8 @@ import {
   Briefcase,
   Building2,
   BadgeCheck,
+  LogIn,
+  ArrowRight,
 } from "lucide-react";
 
 import DashboardSidebar from "@/components/DashboardSidebar";
@@ -28,7 +30,11 @@ import DashboardHeader from "@/components/DashboardHeader";
 import CompanyLogo from "@/components/CompanyLogo";
 import InternshipCard from "@/features/internships/InternshipCard";
 import { apiRequest, getApiBaseUrl, tokenStorage } from "@/services/apiClient";
-import { createPageRequestRegistry } from "@/features/internships/feedUtils.mjs";
+import {
+  createPageRequestRegistry,
+  getGuestLoginBannerContent,
+  resolveGuestActionAttempt,
+} from "@/features/internships/feedUtils.mjs";
 import {
   formatStipend,
   formatWorkMode,
@@ -87,6 +93,7 @@ export default function InternshipsPage() {
 
   const [buttonSwipeDirection, setButtonSwipeDirection] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
+  const [guestLoginBanner, setGuestLoginBanner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState("");
 
@@ -356,6 +363,18 @@ export default function InternshipsPage() {
     }, 2500);
   };
 
+  const guardGuestAction = (action) => {
+    const result = resolveGuestActionAttempt({
+      accessToken: tokenStorage.getAccessToken(),
+      action,
+      onRequireLogin: (prompt) => {
+        setToastMessage("");
+        setGuestLoginBanner(prompt);
+      },
+    });
+    return result.blocked;
+  };
+
   // Persist card swipes before removing cards from the current deck.
   const handleCardSwipe = async (direction) => {
     if (buttonSwipeDirection || rejectConfirmCard || isRejectingSaved) return;
@@ -370,6 +389,8 @@ export default function InternshipsPage() {
     };
     const action = actionMap[direction];
     if (!action) return;
+
+    if (guardGuestAction(action)) return;
 
     // If student chooses Reject/Skip on an internship that is currently saved, show confirmation dialog
     if (action === "rejected" && activeCard.isSaved) {
@@ -396,6 +417,11 @@ export default function InternshipsPage() {
       });
       fetchMyActions();
     } catch (error) {
+      if (error?.status === 401) {
+        setToastMessage("");
+        setGuestLoginBanner(getGuestLoginBannerContent(action));
+        return;
+      }
       showToast(error.message || "Unable to save internship action.");
     }
   };
@@ -421,6 +447,8 @@ export default function InternshipsPage() {
     };
     const action = actionMap[direction];
     if (!action) return;
+
+    if (guardGuestAction(action)) return;
 
     // If student chooses Reject/Skip on an internship that is currently saved, show confirmation dialog
     if (action === "rejected" && activeCard.isSaved) {
@@ -449,6 +477,11 @@ export default function InternshipsPage() {
       });
       fetchMyActions();
     } catch (error) {
+      if (error?.status === 401) {
+        setToastMessage("");
+        setGuestLoginBanner(getGuestLoginBannerContent(action));
+        return;
+      }
       showToast(error.message || "Unable to save internship action.");
     } finally {
       setButtonSwipeDirection(null);
@@ -462,6 +495,7 @@ export default function InternshipsPage() {
 
   const handleConfirmRemoveFromSavedAndReject = async () => {
     if (!rejectConfirmCard || isRejectingSaved) return;
+    if (guardGuestAction("rejected")) return;
     setIsRejectingSaved(true);
 
     try {
@@ -482,6 +516,11 @@ export default function InternshipsPage() {
       fetchMyActions();
       setRejectConfirmCard(null);
     } catch (error) {
+      if (error?.status === 401) {
+        setToastMessage("");
+        setGuestLoginBanner(getGuestLoginBannerContent("rejected"));
+        return;
+      }
       showToast(error.message || "Unable to reject saved internship.");
     } finally {
       setIsRejectingSaved(false);
@@ -490,12 +529,18 @@ export default function InternshipsPage() {
 
   // Unsave an internship and update views
   const handleUnsave = async (internshipId, roleTitle) => {
+    if (guardGuestAction("unsaved")) return;
     try {
       await saveInternshipAction(internshipId, "unsaved");
       showToast(`Removed "${roleTitle}" from saved`);
       await fetchMyActions();
       await fetchInternships(filters, false);
     } catch (error) {
+      if (error?.status === 401) {
+        setToastMessage("");
+        setGuestLoginBanner(getGuestLoginBannerContent("unsaved"));
+        return;
+      }
       showToast(error.message || "Unable to unsave internship.");
     }
   };
@@ -565,6 +610,61 @@ export default function InternshipsPage() {
         <main className="flex-1 flex flex-col items-center px-4 sm:px-6 py-0 overflow-y-auto min-h-0">
           {/* ──── Search Bar & Filter Button (Sticky) ──── */}
           <div className="sticky top-0 z-20 bg-[#F7F9F9] pt-3 sm:pt-4 pb-2 sm:pb-3 w-full max-w-3xl mx-auto shrink-0">
+            <AnimatePresence>
+              {guestLoginBanner && (
+                <motion.div
+                  id="guest-login-banner"
+                  data-testid="guest-login-banner"
+                  role="alert"
+                  aria-live="polite"
+                  initial={{ opacity: 0, y: -12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  onClick={(event) => {
+                    if (!event.target.closest("button, a")) {
+                      router.push(guestLoginBanner.loginPath || "/login");
+                    }
+                  }}
+                  className="mb-3 w-full rounded-2xl border-2 border-[#4B9C93] bg-[#0F4C45] text-white shadow-lg shadow-[#0F4C45]/15 cursor-pointer transition-colors hover:bg-[#135D54]"
+                >
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-3.5">
+                    <Link
+                      href={guestLoginBanner.loginPath || "/login"}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-xl"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#99F6E4]">
+                          <LogIn className="h-4 w-4 sm:h-5 sm:w-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+                            {guestLoginBanner.title}
+                          </p>
+                          <p className="text-[11px] sm:text-xs text-[#CCFBF1] mt-0.5 leading-snug">
+                            {guestLoginBanner.message}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-full bg-white px-2.5 sm:px-3.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-bold text-[#0F4C45] shadow-xs">
+                        {guestLoginBanner.ctaLabel || "Log in"}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                    </Link>
+                    <button
+                      type="button"
+                      aria-label="Dismiss login reminder"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setGuestLoginBanner(null);
+                      }}
+                      className="shrink-0 rounded-full p-1.5 text-[#CCFBF1] hover:bg-white/15 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
             <div className="flex items-center gap-2.5 sm:gap-3">
             {/* Search Input Container */}
             <div className="flex-1 relative flex items-center bg-white border-2 border-[#E5E6E5] rounded-full h-11 sm:h-12 px-4 sm:px-5 shadow-xs focus-within:border-[#4B9C93] focus-within:ring-2 focus-within:ring-[#4B9C93]/15 transition-all">

@@ -86,24 +86,65 @@ export function getCompletionBannerState(percentage, missingFields = []) {
 }
 
 export const DEFAULT_PHONE_COUNTRY_CODE = "+91";
+export const PHONE_COUNTRY_PLACEHOLDER = "Select country";
 
-export const PHONE_COUNTRY_CODES = [
-  { code: "+91", label: "+91 (India)" },
-  { code: "+1", label: "+1 (US/Canada)" },
-  { code: "+44", label: "+44 (UK)" },
-  { code: "+61", label: "+61 (Australia)" },
-  { code: "+65", label: "+65 (Singapore)" },
-  { code: "+971", label: "+971 (UAE)" },
-  { code: "+49", label: "+49 (Germany)" },
-  { code: "+33", label: "+33 (France)" },
-  { code: "+81", label: "+81 (Japan)" },
-  { code: "+86", label: "+86 (China)" },
-  { code: "+966", label: "+966 (Saudi Arabia)" },
-  { code: "+60", label: "+60 (Malaysia)" },
-  { code: "+62", label: "+62 (Indonesia)" },
-  { code: "+92", label: "+92 (Pakistan)" },
-  { code: "+880", label: "+880 (Bangladesh)" },
+const RAW_PHONE_COUNTRY_CODES = [
+  { code: "+61", country: "Australia" },
+  { code: "+43", country: "Austria" },
+  { code: "+973", country: "Bahrain" },
+  { code: "+880", country: "Bangladesh" },
+  { code: "+32", country: "Belgium" },
+  { code: "+55", country: "Brazil" },
+  { code: "+86", country: "China" },
+  { code: "+45", country: "Denmark" },
+  { code: "+20", country: "Egypt" },
+  { code: "+358", country: "Finland" },
+  { code: "+33", country: "France" },
+  { code: "+49", country: "Germany" },
+  { code: "+852", country: "Hong Kong" },
+  { code: "+91", country: "India" },
+  { code: "+62", country: "Indonesia" },
+  { code: "+353", country: "Ireland" },
+  { code: "+972", country: "Israel" },
+  { code: "+39", country: "Italy" },
+  { code: "+81", country: "Japan" },
+  { code: "+254", country: "Kenya" },
+  { code: "+965", country: "Kuwait" },
+  { code: "+60", country: "Malaysia" },
+  { code: "+52", country: "Mexico" },
+  { code: "+977", country: "Nepal" },
+  { code: "+31", country: "Netherlands" },
+  { code: "+64", country: "New Zealand" },
+  { code: "+234", country: "Nigeria" },
+  { code: "+47", country: "Norway" },
+  { code: "+968", country: "Oman" },
+  { code: "+92", country: "Pakistan" },
+  { code: "+63", country: "Philippines" },
+  { code: "+48", country: "Poland" },
+  { code: "+351", country: "Portugal" },
+  { code: "+974", country: "Qatar" },
+  { code: "+966", country: "Saudi Arabia" },
+  { code: "+65", country: "Singapore" },
+  { code: "+27", country: "South Africa" },
+  { code: "+82", country: "South Korea" },
+  { code: "+34", country: "Spain" },
+  { code: "+94", country: "Sri Lanka" },
+  { code: "+46", country: "Sweden" },
+  { code: "+41", country: "Switzerland" },
+  { code: "+66", country: "Thailand" },
+  { code: "+90", country: "Turkey" },
+  { code: "+971", country: "United Arab Emirates" },
+  { code: "+44", country: "United Kingdom" },
+  { code: "+1", country: "United States & Canada" },
+  { code: "+84", country: "Vietnam" },
 ];
+
+export const PHONE_COUNTRY_CODES = RAW_PHONE_COUNTRY_CODES
+  .map((entry) => ({
+    ...entry,
+    label: `${entry.country} (${entry.code})`,
+  }))
+  .sort((a, b) => a.country.localeCompare(b.country, "en"));
 
 const SORTED_COUNTRY_CODES = [...PHONE_COUNTRY_CODES]
   .map((item) => item.code)

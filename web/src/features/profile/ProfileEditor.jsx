@@ -243,7 +243,7 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
                 <label htmlFor="profile-phone-number" className="mb-1.5 block text-xs font-semibold text-gray-700">
                   Phone
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center gap-2">
                   <select
                     id="profile-phone-country-code"
                     aria-label="Country calling code"
@@ -252,9 +252,9 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
                       update("phoneCountryCode", e.target.value);
                       if (phoneError) setPhoneError("");
                     }}
-                    className={`w-[122px] sm:w-[138px] shrink-0 rounded-xl border bg-white px-2.5 py-2.5 text-sm text-gray-900 focus:border-[#4B9C93] focus:outline-none focus:ring-2 focus:ring-[#4B9C93]/15 ${phoneError ? "border-red-400" : "border-gray-200"}`}
+                    className={`w-full min-[420px]:w-[154px] min-[420px]:shrink-0 rounded-xl border bg-white px-2.5 py-2.5 text-sm text-gray-900 focus:border-[#4B9C93] focus:outline-none focus:ring-2 focus:ring-[#4B9C93]/15 ${phoneError ? "border-red-400" : "border-gray-200"}`}
                   >
-                    <option value="">Select code</option>
+                    <option value="">Select country</option>
                     {PHONE_COUNTRY_CODES.map((item) => (
                       <option key={item.code} value={item.code}>
                         {item.label}
@@ -277,7 +277,7 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
                       update("phoneNumber", e.target.value);
                       if (phoneError) setPhoneError("");
                     }}
-                    className={`${inputClass} min-w-0 flex-1 ${phoneError ? "border-red-400 focus:border-red-500 focus:ring-red-200" : ""}`}
+                    className={`${inputClass} min-w-0 min-[420px]:flex-1 ${phoneError ? "border-red-400 focus:border-red-500 focus:ring-red-200" : ""}`}
                   />
                 </div>
                 {phoneError && (

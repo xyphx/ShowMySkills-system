@@ -1108,7 +1108,7 @@ export default function SettingsPage() {
                           <label htmlFor="settings-student-phone" className="block text-xs font-semibold text-gray-700 mb-1">
                             Phone Number
                           </label>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center gap-2">
                             <select
                               id="settings-student-country-code"
                               aria-label="Country calling code"
@@ -1117,9 +1117,9 @@ export default function SettingsPage() {
                                 setProfile({ ...profile, phoneCountryCode: e.target.value });
                                 if (studentPhoneError) setStudentPhoneError("");
                               }}
-                              className={`w-[118px] sm:w-[134px] shrink-0 px-2.5 py-2.5 rounded-xl border bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400" : "border-gray-200"}`}
+                              className={`w-full min-[420px]:w-[154px] min-[420px]:shrink-0 px-2.5 py-2.5 rounded-xl border bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400" : "border-gray-200"}`}
                             >
-                              <option value="">Select code</option>
+                              <option value="">Select country</option>
                               {PHONE_COUNTRY_CODES.map((item) => (
                                 <option key={item.code} value={item.code}>
                                   {item.label}
@@ -1142,7 +1142,7 @@ export default function SettingsPage() {
                                 setProfile({ ...profile, phoneNumber: e.target.value });
                                 if (studentPhoneError) setStudentPhoneError("");
                               }}
-                              className={`min-w-0 flex-1 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400 focus:border-red-500" : "border-gray-200"}`}
+                              className={`w-full min-w-0 min-[420px]:flex-1 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400 focus:border-red-500" : "border-gray-200"}`}
                             />
                           </div>
                           {studentPhoneError && (

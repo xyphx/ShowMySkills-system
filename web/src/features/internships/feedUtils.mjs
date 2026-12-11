@@ -132,3 +132,63 @@ export function getSwipeDirection(offsetX, velocityX) {
   if (offsetX < -110 || velocityX < -400) return "left";
   return null;
 }
+
+export const GUEST_LOGIN_PATH = "/login";
+
+export function requiresGuestLogin(accessToken) {
+  return !String(accessToken || "").trim();
+}
+
+export function getGuestLoginBannerContent(action) {
+  const normalized = String(action || "").trim().toLowerCase();
+  if (normalized === "accept" || normalized === "accepted" || normalized === "right") {
+    return {
+      action: "accepted",
+      title: "Log in required to accept internships",
+      message: "Sign in to your account to express interest and start applying to roles.",
+      ctaLabel: "Log in",
+      loginPath: GUEST_LOGIN_PATH,
+    };
+  }
+  if (normalized === "skip" || normalized === "rejected" || normalized === "left") {
+    return {
+      action: "rejected",
+      title: "Log in required to skip internships",
+      message: "Sign in so your skipped roles are remembered across your discovery feed.",
+      ctaLabel: "Log in",
+      loginPath: GUEST_LOGIN_PATH,
+    };
+  }
+  if (
+    normalized === "save" ||
+    normalized === "saved" ||
+    normalized === "unsave" ||
+    normalized === "unsaved"
+  ) {
+    return {
+      action: "saved",
+      title: "Log in required to save internships",
+      message: "Sign in to bookmark internships and access your saved list anytime.",
+      ctaLabel: "Log in",
+      loginPath: GUEST_LOGIN_PATH,
+    };
+  }
+  return {
+    action: normalized || "action",
+    title: "Log in required to continue",
+    message: "Sign in to accept, skip, or save internships on ShowMySkills.",
+    ctaLabel: "Log in",
+    loginPath: GUEST_LOGIN_PATH,
+  };
+}
+
+export function resolveGuestActionAttempt({ accessToken, action, onRequireLogin } = {}) {
+  if (!requiresGuestLogin(accessToken)) {
+    return { blocked: false, prompt: null };
+  }
+  const prompt = getGuestLoginBannerContent(action);
+  if (typeof onRequireLogin === "function") {
+    onRequireLogin(prompt);
+  }
+  return { blocked: true, prompt };
+}

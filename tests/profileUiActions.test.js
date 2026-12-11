@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   DEFAULT_PHONE_COUNTRY_CODE,
   PHONE_COUNTRY_CODES,
+  PHONE_COUNTRY_PLACEHOLDER,
   getCompletionBannerState,
   formatProfileData,
   getMissingStudentProfileFields,
@@ -137,9 +138,23 @@ test("completion helper reports fields missing under the backend student policy"
   assert.deepEqual(complete, []);
 });
 
-test("student profile phone helpers default to +91, preserve existing numbers, and enforce country code", () => {
+test("student profile phone helpers default to +91, sort countries alphabetically, preserve numbers, and enforce country code", () => {
   assert.equal(DEFAULT_PHONE_COUNTRY_CODE, "+91");
-  assert.equal(PHONE_COUNTRY_CODES[0]?.code, "+91");
+  assert.equal(PHONE_COUNTRY_PLACEHOLDER, "Select country");
+  assert.ok(PHONE_COUNTRY_CODES.length >= 25, "expected a broad list of common countries");
+
+  const countryNames = PHONE_COUNTRY_CODES.map((item) => item.country);
+  const sortedNames = [...countryNames].sort((a, b) => a.localeCompare(b, "en"));
+  assert.deepEqual(countryNames, sortedNames);
+  assert.ok(
+    PHONE_COUNTRY_CODES.some((item) => item.code === "+91" && item.country === "India"),
+    "expected India (+91) in country list"
+  );
+  assert.equal(
+    new Set(PHONE_COUNTRY_CODES.map((item) => item.code)).size,
+    PHONE_COUNTRY_CODES.length,
+    "expected unique calling codes in selector"
+  );
 
   // Empty phone defaults country code to +91 and stays optional on save
   assert.deepEqual(parseProfilePhone(""), { countryCode: "+91", phoneNumber: "" });
@@ -171,9 +186,9 @@ test("student profile phone helpers default to +91, preserve existing numbers, a
     countryCode: "+971",
     phoneNumber: "50 123 4567",
   });
-  assert.deepEqual(parseProfilePhone("+353 87 123 4567"), {
-    countryCode: "+353",
-    phoneNumber: "87 123 4567",
+  assert.deepEqual(parseProfilePhone("+380 50 123 4567"), {
+    countryCode: "+380",
+    phoneNumber: "50 123 4567",
   });
   assert.deepEqual(parseProfilePhone("9876543210"), {
     countryCode: "+91",
@@ -204,18 +219,18 @@ test("student profile phone helpers default to +91, preserve existing numbers, a
   assert.match(tooShort.error, /7 to 15 digits/i);
 });
 
-test("student profile editor and settings render side-by-side country code and inline phone validation", async () => {
+test("student profile editor and settings render responsive country selector label and inline phone validation", async () => {
   const editor = await read("../web/src/features/profile/ProfileEditor.jsx");
   const settings = await read("../web/src/app/settings/page.jsx");
 
   for (const source of [editor, settings]) {
     assert.match(source, /parseProfilePhone/);
     assert.match(source, /validateAndFormatProfilePhone/);
-    assert.match(source, /flex items-center gap-2/);
+    assert.match(source, /flex flex-col min-\[420px\]:flex-row min-\[420px\]:items-center gap-2/);
     assert.match(source, /aria-label="Country calling code"/);
-    assert.match(source, /<option value="">Select code<\/option>/);
+    assert.match(source, /<option value="">Select country<\/option>/);
     assert.match(source, /PHONE_COUNTRY_CODES\.map/);
-    assert.match(source, /min-w-0 flex-1/);
+    assert.match(source, /min-w-0 min-\[420px\]:flex-1/);
     assert.match(source, /role="alert"/);
   }
 });
