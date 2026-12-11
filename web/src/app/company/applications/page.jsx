@@ -149,8 +149,13 @@ function CompanyApplicationsContent() {
     setLoading(true);
 
     authService.getCurrentUser().then((user) => {
-      if (isMounted && user) {
-        setCurrentUser(user);
+      if (!isMounted || user?.role !== "company") return [];
+      setCurrentUser(user);
+      const postedBy = user.id || user._id;
+      return postedBy ? internshipService.list({ postedBy, status: "all", limit: 100 }) : [];
+    }).then((postings) => {
+      if (isMounted && Array.isArray(postings)) {
+        setCompanyInternships(postings.map((posting) => ({ ...posting, id: posting._id || posting.id })));
       }
     }).catch(() => {});
 
@@ -200,14 +205,7 @@ function CompanyApplicationsContent() {
         });
         setApplications(mapped);
       }
-    }).catch(() => {});
-
-    internshipService.list({ status: "all", limit: 50 }).then((res) => {
-      if (isMounted && res && Array.isArray(res)) {
-        setCompanyInternships(res.map((i) => ({ ...i, id: i._id || i.id })));
-      }
-      if (isMounted) setLoading(false);
-    }).catch(() => {
+    }).catch(() => {}).finally(() => {
       if (isMounted) setLoading(false);
     });
 
