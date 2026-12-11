@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useEffect, useRef, useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
+import { getUserDashboardPath } from "@/hooks/useAuth";
 
 const roleConfigs = {
   student: {
@@ -54,6 +55,23 @@ function LoginFormContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [isHydrated, setIsHydrated] = useState(false);
+  const submittingRef = useRef(false);
+  const emailInputRef = useRef(null);
+  const passwordInputRef = useRef(null);
+
+  useEffect(() => {
+    setIsHydrated(true);
+    // Preserve values typed or autofilled while SSR HTML was hydrating
+    const preHydrationEmail = emailInputRef.current?.value;
+    const preHydrationPassword = passwordInputRef.current?.value;
+    if (preHydrationEmail) {
+      setEmail((prev) => prev || preHydrationEmail);
+    }
+    if (preHydrationPassword) {
+      setPassword((prev) => prev || preHydrationPassword);
+    }
+  }, []);
 
   const config = roleConfigs[activeRole];
 
@@ -64,15 +82,19 @@ function LoginFormContent() {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
+    submittingRef.current = true;
+
     setError("");
     setLoading(true);
 
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = (email || emailInputRef.current?.value || "").trim().toLowerCase();
+    const submittedPassword = password || passwordInputRef.current?.value || "";
 
     try {
-      await authService.login(normalizedEmail, password, activeRole);
-      setLoading(false);
-      router.push(config.dashboardRoute);
+      const res = await authService.login(normalizedEmail, submittedPassword, activeRole);
+      const targetRoute = getUserDashboardPath(res?.data) || config.dashboardRoute;
+      router.push(targetRoute);
     } catch (err) {
       // Keep browser/network details out of the user-facing form. They are
       // still useful to developers while diagnosing a failed request.
@@ -108,6 +130,7 @@ function LoginFormContent() {
         // Friendly message for server, connection, database, or socket problems
         setError("We couldn’t sign you in right now. Please try again in a moment.");
       }
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -227,7 +250,9 @@ function LoginFormContent() {
                 <path d="M14.6672 4.66704L8.67268 8.48465C8.46926 8.60278 8.23821 8.66501 8.00296 8.66501C7.76772 8.66501 7.53666 8.60278 7.33324 8.48465L1.33276 4.66704M14.6672 4.66704V4.00044C14.6672 3.26413 14.0702 2.66724 13.3337 2.66724H2.6662C1.92977 2.66724 1.33276 3.26413 1.33276 4.00044V4.66704M14.6672 4.66704V11.9996C14.6672 12.7359 14.0702 13.3328 13.3337 13.3328H2.6662C1.92977 13.3328 1.33276 12.7359 1.33276 11.9996V4.66704" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
               <input
+                ref={emailInputRef}
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -247,7 +272,9 @@ function LoginFormContent() {
                 <path d="M4.66667 7.33324V4.66636C4.66667 3.78224 5.01786 2.93432 5.64298 2.30915C6.2681 1.68398 7.11595 1.33276 8 1.33276C8.88406 1.33276 9.7319 1.68398 10.357 2.30915C10.9821 2.93432 11.3333 3.78224 11.3333 4.66636V7.33324M4.66667 7.33324H3.33333C2.59695 7.33324 2 7.93025 2 8.66668V13.3337C2 14.0702 2.59695 14.6672 3.33333 14.6672H12.6667C13.403 14.6672 14 14.0702 14 13.3337V8.66668C14 7.93025 13.403 7.33324 12.6667 7.33324H11.3333M4.66667 7.33324H11.3333" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
               <input
+                ref={passwordInputRef}
                 type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -284,8 +311,8 @@ function LoginFormContent() {
           {/* Submit Log In Button */}
           <div className="pt-2">
             <button
-              type="submit"
-              disabled={loading}
+              type={isHydrated ? "submit" : "button"}
+              disabled={loading || !isHydrated}
               id="login-submit-btn"
               className="w-full h-[46px] rounded-xl bg-[#009689] hover:bg-[#007e73] active:scale-[0.99] text-white font-bold text-base shadow-sm transition-all cursor-pointer flex items-center justify-center disabled:opacity-70"
             >

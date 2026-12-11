@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -386,4 +388,141 @@ test('7. authController.login passes role mismatch to next(error)', async () => 
   } finally {
     teardownMocks();
   }
+});
+
+test('8. Login succeeds for legacy/existing users with empty phone via validateModifiedOnly', async () => {
+  const realLegacyUser = User.hydrate({
+    _id: new mongoose.Types.ObjectId('64f1a2b3c4d5e6f7a8b9c199'),
+    name: 'student1',
+    email: 'student1@example.test',
+    phone: '',
+    password: passwordHash,
+    role: 'student',
+    roleTag: 'Regular Student',
+    refreshTokens: [],
+  });
+
+  // Full document validation fails on missing phone, while modified-only refreshTokens passes
+  await assert.rejects(() => realLegacyUser.validate(), /Path `phone` is required/);
+
+  let receivedSaveOptions = null;
+  realLegacyUser.save = async function (opts) {
+    receivedSaveOptions = opts;
+    await this.validate(opts);
+    return this;
+  };
+
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    value: 1,
+    configurable: true,
+  });
+  User.findOne = async () => realLegacyUser;
+
+  try {
+    const result = await userService.authenticate('student1@example.test', testPassword, 'student');
+    assert.strictEqual(result.email, 'student1@example.test');
+    assert.ok(result.accessToken);
+    assert.ok(result.refreshToken);
+    assert.deepStrictEqual(receivedSaveOptions, { validateModifiedOnly: true });
+  } finally {
+    teardownMocks();
+  }
+});
+
+test('9. Login returns 401 cleanly when stored password hash is missing', async () => {
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    value: 1,
+    configurable: true,
+  });
+  User.findOne = async () => ({
+    _id: new mongoose.Types.ObjectId('64f1a2b3c4d5e6f7a8b9c188'),
+    email: 'broken@example.test',
+    password: '',
+    role: 'student',
+  });
+
+  try {
+    await assert.rejects(
+      () => userService.authenticate('broken@example.test', testPassword, 'student'),
+      (err) => err.statusCode === 401 && /incorrect/i.test(err.message)
+    );
+  } finally {
+    teardownMocks();
+  }
+});
+
+test('10. app error handler preserves 500 error details in development and masks in production', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  const origFindOne = User.findOne;
+  const origReadyState = mongoose.connection.readyState;
+
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    value: 1,
+    configurable: true,
+  });
+  User.findOne = async () => {
+    throw new Error('Unexpected schema bug during lookup');
+  };
+
+  const server = app.listen(0);
+  const { port } = server.address();
+
+  try {
+    process.env.NODE_ENV = 'development';
+    const devRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'devcheck@example.test', password: testPassword }),
+    });
+    const devBody = await devRes.json();
+    assert.strictEqual(devRes.status, 500);
+    assert.strictEqual(devBody.message, 'Unexpected schema bug during lookup');
+
+    process.env.NODE_ENV = 'production';
+    const prodRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'devcheck@example.test', password: testPassword }),
+    });
+    const prodBody = await prodRes.json();
+    assert.strictEqual(prodRes.status, 500);
+    assert.strictEqual(prodBody.message, 'An unexpected internal server error occurred.');
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    User.findOne = origFindOne;
+    Object.defineProperty(mongoose.connection, 'readyState', {
+      value: origReadyState,
+      configurable: true,
+    });
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('11. Frontend login page prevents pre-hydration reset, guards duplicate submits, preserves inputs on failure, and routes by role', () => {
+  const loginSource = fs.readFileSync(
+    path.resolve('web/src/app/(auth)/login/page.jsx'),
+    'utf8'
+  );
+  const swRegisterSource = fs.readFileSync(
+    path.resolve('web/src/components/ServiceWorkerRegister.jsx'),
+    'utf8'
+  );
+  const swSource = fs.readFileSync(path.resolve('web/public/sw.js'), 'utf8');
+
+  assert.match(loginSource, /e\.preventDefault\(\)/);
+  assert.match(loginSource, /submittingRef\.current \|\| loading/);
+  assert.match(loginSource, /type=\{isHydrated \? "submit" : "button"\}/);
+  assert.match(loginSource, /disabled=\{loading \|\| !isHydrated\}/);
+  assert.match(loginSource, /const targetRoute = getUserDashboardPath\(res\?\.data\) \|\| config\.dashboardRoute/);
+  assert.doesNotMatch(loginSource, /catch\s*\([^)]*\)\s*\{[\s\S]*?setEmail\(["']{2}\)|catch\s*\([^)]*\)\s*\{[\s\S]*?setPassword\(["']{2}\)/);
+
+  assert.match(swRegisterSource, /process\.env\.NODE_ENV !== "production"/);
+  assert.match(swSource, /url\.pathname\.startsWith\("\/_next\/"\)/);
+  assert.match(swSource, /event\.request\.mode === "navigate"/);
+
+  const useAuthSource = fs.readFileSync(path.resolve('web/src/hooks/useAuth.js'), 'utf8');
+  assert.match(useAuthSource, /case "student":\s*return "\/student\/internships";/);
+  assert.match(useAuthSource, /case "company":\s*return "\/company\/dashboard";/);
+  assert.match(useAuthSource, /case "college":\s*return "\/college\/dashboard";/);
+  assert.match(useAuthSource, /case "admin":\s*return "\/admin\/dashboard";/);
 });

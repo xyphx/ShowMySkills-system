@@ -48,6 +48,12 @@ function syncCachedUser(updatedUser) {
     const rawUser = localStorage.getItem("user");
     const parsed = rawUser ? JSON.parse(rawUser) : {};
     const merged = { ...parsed, ...updatedUser };
+    if (parsed.companyProfile || updatedUser.companyProfile) {
+      merged.companyProfile = {
+        ...(parsed.companyProfile || {}),
+        ...(updatedUser.companyProfile || {}),
+      };
+    }
     delete merged.password;
     delete merged.refreshTokens;
     delete merged.emailVerificationOtp;
@@ -251,19 +257,41 @@ export default function SettingsPage() {
     setAvatarError("");
     setAvatarUploading(true);
     try {
-      const res = await uploadService.uploadAvatar(file);
-      const avatarUrl = res?.data?.profileIcon || res?.data?.url || res?.url;
-      if (avatarUrl) {
-        setProfileIcon(avatarUrl);
-        syncCachedUser({ profileIcon: avatarUrl });
-        setAvatarSuccess("Profile photo updated successfully!");
+      const isCompany = effectiveRole === "company";
+      const res = isCompany
+        ? await uploadService.uploadCompanyLogo(file)
+        : await uploadService.uploadAvatar(file);
+      const url = res?.data?.url || res?.url;
+      const fileId = res?.data?.fileId || null;
+      if (url) {
+        setProfile((prev) => ({ ...prev, profileIcon: url }));
+        syncCachedUser(
+          isCompany
+            ? {
+                profileIcon: url,
+                ...(fileId ? { profileIconFileId: fileId } : {}),
+                companyProfile: {
+                  logo: url,
+                  ...(fileId ? { logoFileId: fileId } : {}),
+                },
+              }
+            : {
+                profileIcon: url,
+                ...(fileId ? { profileIconFileId: fileId } : {}),
+              }
+        );
+        setAvatarSuccess(
+          isCompany ? "Company logo updated successfully!" : "Profile photo updated successfully!"
+        );
         setTimeout(() => setAvatarSuccess(""), 3000);
         setAvatarEditorFile(null);
       } else {
         throw new Error("Upload did not return a valid URL");
       }
     } catch (err) {
-      setAvatarError(err?.message || "Failed to upload profile photo");
+      const message = err?.message || "Failed to upload profile photo";
+      setAvatarError(message);
+      throw new Error(message);
     } finally {
       setAvatarUploading(false);
       if (avatarInput.current) avatarInput.current.value = "";
@@ -275,10 +303,25 @@ export default function SettingsPage() {
     setAvatarSuccess("");
     setAvatarUploading(true);
     try {
-      const res = await apiRequest("/auth/me", "PUT", { profileIcon: null });
+      const isCompany = effectiveRole === "company";
+      await apiRequest(isCompany ? "/upload/logo" : "/upload/avatar", "DELETE");
       setProfile((prev) => ({ ...prev, profileIcon: "" }));
-      syncCachedUser(res?.data || { profileIcon: null });
-      setAvatarSuccess("Profile photo removed.");
+      syncCachedUser(
+        isCompany
+          ? {
+              profileIcon: null,
+              profileIconFileId: null,
+              companyProfile: {
+                logo: "",
+                logoFileId: null,
+              },
+            }
+          : {
+              profileIcon: null,
+              profileIconFileId: null,
+            }
+      );
+      setAvatarSuccess(isCompany ? "Company logo removed." : "Profile photo removed.");
       setTimeout(() => setAvatarSuccess(""), 3000);
     } catch (err) {
       setAvatarError(err?.message || "Failed to remove photo");

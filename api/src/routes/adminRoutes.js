@@ -422,6 +422,7 @@ router.put('/plans/:id', planController.updatePlan);
  *       200:
  *         description: Plans reset to default
  */
+
 router.post('/plans/reset', planController.resetPlans);
 
 /**

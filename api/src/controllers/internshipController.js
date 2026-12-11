@@ -7,6 +7,7 @@ import {
   getCompanyDefaultQuestions,
   updateCompanyDefaultQuestions,
 } from '../services/internshipService.js';
+import { storageService } from '../services/storageService.js';
 
 export const listInternships = async (req, res, next) => {
   try {
@@ -100,10 +101,25 @@ export const updateMyDefaultApplicationQuestions = async (req, res, next) => {
 
 export const updateExistingInternship = async (req, res, next) => {
   try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized: Authenticated user required',
+      });
+    }
+
+    const actorRole = String(req.user.role || '').trim().toLowerCase();
+    if (!['company', 'admin'].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only company or admin accounts can manage internship postings',
+      });
+    }
+
     const existing = await getInternshipById(req.params.id);
 
     // Company-level authorization: companies can only manage their own postings
-    if (req.user && req.user.role === 'company') {
+    if (actorRole === 'company') {
       const isOwner =
         existing.postedBy && existing.postedBy.toString() === req.user.id.toString();
 
@@ -115,7 +131,32 @@ export const updateExistingInternship = async (req, res, next) => {
       }
     }
 
-    const updated = await updateInternship(req.params.id, req.body);
+    const updateBody = { ...req.body };
+    const posterChangedWithoutNewId =
+      updateBody.posterImage !== undefined &&
+      updateBody.posterImage !== existing.posterImage &&
+      updateBody.posterImageFileId === undefined;
+    if ((updateBody.posterImage === '' && updateBody.posterImageFileId === undefined) || posterChangedWithoutNewId) {
+      updateBody.posterImageFileId = '';
+    }
+
+    const updated = await updateInternship(req.params.id, updateBody);
+
+    const posterWasReplacedOrCleared =
+      existing.posterImageFileId &&
+      (updateBody.posterImage === '' ||
+        (updateBody.posterImageFileId !== undefined &&
+          updateBody.posterImageFileId !== existing.posterImageFileId) ||
+        (updateBody.posterImage !== undefined &&
+          updateBody.posterImage !== existing.posterImage));
+
+    if (posterWasReplacedOrCleared && (existing.postedBy || req.user?.id)) {
+      await storageService.deleteSupersededFile({
+        fileId: existing.posterImageFileId,
+        userId: existing.postedBy?.toString() || req.user.id,
+        context: 'internship_update_poster_replace',
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -129,10 +170,25 @@ export const updateExistingInternship = async (req, res, next) => {
 
 export const removeInternship = async (req, res, next) => {
   try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized: Authenticated user required',
+      });
+    }
+
+    const actorRole = String(req.user.role || '').trim().toLowerCase();
+    if (!['company', 'admin'].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only company or admin accounts can delete internship postings',
+      });
+    }
+
     const existing = await getInternshipById(req.params.id);
 
     // Company-level authorization: companies can only delete their own postings
-    if (req.user && req.user.role === 'company') {
+    if (actorRole === 'company') {
       const isOwner =
         existing.postedBy && existing.postedBy.toString() === req.user.id.toString();
 
@@ -153,6 +209,14 @@ export const removeInternship = async (req, res, next) => {
     }
 
     await deleteInternship(req.params.id);
+
+    if (existing.posterImageFileId && (existing.postedBy || req.user?.id)) {
+      await storageService.deleteSupersededFile({
+        fileId: existing.posterImageFileId,
+        userId: existing.postedBy?.toString() || req.user.id,
+        context: 'internship_delete_poster_cleanup',
+      });
+    }
 
     return res.status(200).json({
       success: true,

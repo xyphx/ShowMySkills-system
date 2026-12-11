@@ -155,6 +155,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    collegeIdDocumentFileId: {
+      type: String,
+      default: null,
+    },
     collegeIdVerified: {
       type: Boolean,
       default: false,
@@ -267,6 +271,8 @@ const userSchema = new mongoose.Schema(
       companyName: { type: String, default: '' },
       logo: { type: String, default: '' },
       logoFileId: { type: String, default: null },
+      backgroundImage: { type: String, default: '' },
+      backgroundImageFileId: { type: String, default: null },
       tagline: { type: String, default: '' },
       aboutCompany: { type: String, default: '' },
       establishedYear: { type: Number },
@@ -281,6 +287,7 @@ const userSchema = new mongoose.Schema(
           receivedYear: Number,
           category: String,
           certificateFile: String,
+          certificateFileId: String,
         },
       ],
       certifications: [
@@ -289,6 +296,7 @@ const userSchema = new mongoose.Schema(
           issuingBody: String,
           validationDate: Date,
           certificateFile: String,
+          certificateFileId: String,
         },
       ],
       defaultApplicationQuestions: [

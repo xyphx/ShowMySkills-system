@@ -5,6 +5,7 @@ import VerificationRequest from '../models/VerificationRequest.js';
 import { AdminApplication } from '../models/AdminApplication.js';
 import SupportTicket from '../models/SupportTicket.js';
 import Notification from '../models/Notification.js';
+import { storageService } from '../services/storageService.js';
 
 export const adminController = {
   // Platform overview summary statistics
@@ -293,6 +294,13 @@ export const adminController = {
       const internship = await Internship.findByIdAndDelete(id);
       if (!internship) {
         return res.status(404).json({ success: false, message: 'Internship not found' });
+      }
+      if (internship.posterImageFileId && (internship.postedBy || req.user?.id)) {
+        await storageService.deleteSupersededFile({
+          fileId: internship.posterImageFileId,
+          userId: internship.postedBy?.toString() || req.user.id,
+          context: 'admin_internship_delete_poster_cleanup',
+        });
       }
       res.json({
         success: true,

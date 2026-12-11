@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { mediaController } from '../controllers/mediaController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
-import { uploadMemory } from '../services/uploadService.js';
+import { uploadMemory, handleSingleUpload } from '../services/uploadService.js';
 import { submissionRateLimiter } from '../middleware/security.js';
 
 const router = Router();
@@ -32,13 +32,14 @@ router.use(submissionRateLimiter);
  *               file:
  *                 type: string
  *                 format: binary
- *                 description: Media file to upload (images, documents, videos)
+ *                 description: Media file to upload (JPEG, PNG, WebP up to 5MB for avatar; PDF up to 5MB for resume; PDF/JPEG/PNG/WebP up to 10MB for project-media)
  *               projectId:
  *                 type: string
  *                 description: Optional project ULID or ID
  *               type:
  *                 type: string
- *                 description: Optional file type tag (avatar, resume, project-media)
+ *                 enum: [avatar, resume, project-media]
+ *                 description: Required file upload category (avatar, resume, project-media)
  *     responses:
  *       201:
  *         description: Media uploaded successfully
@@ -60,7 +61,7 @@ router.use(submissionRateLimiter);
  *       400:
  *         description: No file attached or invalid request
  */
-router.post('/upload', uploadMemory.single('file'), mediaController.handleMediaUpload);
+router.post('/upload', handleSingleUpload(uploadMemory), mediaController.handleMediaUpload);
 
 /**
  * @openapi
@@ -101,4 +102,3 @@ router.get('/quota', mediaController.handleGetQuota);
 router.delete('/:fileId', mediaController.handleMediaDelete);
 
 export default router;
-

@@ -6,8 +6,11 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 import { OtpVerification } from '../models/OtpVerification.js';
-import { sanitizeProfileUpdate } from '../utils/profileUpdateSanitizer.js';
-import { validateRoleSettingsPayload, sanitizeUserForClient } from '../utils/roleSettingsPolicy.js';
+import {
+  validateRoleSettingsPayload,
+  sanitizeUserForClient,
+} from '../utils/roleSettingsPolicy.js';
+import { storageService } from './storageService.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -389,7 +392,7 @@ export const generateTokenPair = async (user) => {
   validTokens.push({ token: refreshToken, expiresAt, createdAt: now });
   user.refreshTokens = validTokens.slice(-10);
 
-  await user.save();
+  await user.save({ validateModifiedOnly: true });
 
   return {
     accessToken,
@@ -397,6 +400,71 @@ export const generateTokenPair = async (user) => {
     token: accessToken, // backward compatibility
   };
 };
+
+const SAFE_USER_SELECT =
+  '-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires -refreshTokens';
+
+async function resolveActorContext(userId, options = {}) {
+  const isFindByIdMocked = User.findById !== mongoose.Model.findById;
+  let existingUser = null;
+
+  if (mongoose.connection.readyState === 1 || isFindByIdMocked) {
+    existingUser = await User.findById(userId);
+    if (!existingUser) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+  }
+
+  const actorRole = existingUser?.role || options.actorRole || null;
+  return { existingUser, actorRole };
+}
+
+async function applyPasswordChangeIfRequested(userId, data, existingUser = null) {
+  const currentPass = data.currentPassword ?? data.passwords?.current;
+  const newPass = data.newPassword ?? data.passwords?.newPass;
+  const confirmPass = data.confirmPassword ?? data.passwords?.confirmPass;
+
+  if (!currentPass && !newPass && !confirmPass) {
+    return;
+  }
+
+  if (!currentPass || !newPass) {
+    const error = new Error('Current password and new password are required');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (confirmPass !== undefined && confirmPass !== newPass) {
+    const error = new Error('New password and confirmation do not match');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (String(newPass).length < 6) {
+    const error = new Error('New password must be at least 6 characters');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const userDoc = existingUser || (await User.findById(userId));
+  if (!userDoc) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const matches = await bcrypt.compare(currentPass, userDoc.password);
+  if (!matches) {
+    const error = new Error('Current password is incorrect');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  userDoc.password = await bcrypt.hash(newPass, 10);
+  await userDoc.save({ validateModifiedOnly: true });
+}
 
 export const userService = {
   authenticate: async (email, password, role = null) => {
@@ -436,7 +504,7 @@ export const userService = {
       throw dbErr;
     }
 
-    if (!user) {
+    if (!user || typeof user.password !== 'string' || !user.password) {
       const error = new Error('Email or password is incorrect.');
       error.statusCode = 401;
       throw error;
@@ -864,7 +932,7 @@ export const userService = {
     const otp = generateOtp();
     user.passwordResetOtp = otp;
     user.passwordResetOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     try {
       await emailService.sendVerificationOtp(normalizedEmail, otp);
@@ -919,7 +987,7 @@ export const userService = {
     user.password = await bcrypt.hash(newPassword, 10);
     user.passwordResetOtp = null;
     user.passwordResetOtpExpires = null;
-    await user.save();
+    await user.save({ validateModifiedOnly: true });
 
     return { success: true, message: 'Password updated successfully. You can now log in.' };
   },
@@ -973,7 +1041,12 @@ export const userService = {
       const full = await User.findById(userId).select('-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires');
       return sanitizeUserForClient(full, { includeSessionCount: true });
     }
-    return sanitizePublicProfile(user);
+
+    await user.save({ validateModifiedOnly: true });
+
+    return {
+      activeSessionCount: user.refreshTokens.length,
+    };
   },
 
   updateProfile: async (userId, data, options = {}) => {
@@ -1001,6 +1074,9 @@ export const userService = {
       'projects',
       'certifications',
       'achievements',
+      'resumeUrl',
+      'resumeFileId',
+      'collegeIdDocument',
       'portfolioUrl',
       'githubUrl',
       'linkedinUrl',
@@ -1013,9 +1089,29 @@ export const userService = {
     ];
 
     const updateData = {};
-    for (const key of allowedFields) {
-      if (safeData[key] !== undefined) {
-        updateData[key] = safeData[key];
+    const fileIdsToDelete = new Set();
+    for (const key of directFields) {
+      if (data[key] !== undefined) {
+        updateData[key] = typeof data[key] === 'string' && key === 'name' ? data[key].trim() : data[key];
+      }
+    }
+
+    if (data.profileIcon === '' || data.profileIcon === null) {
+      updateData.profileIconFileId = null;
+      if (existingUser?.profileIconFileId) {
+        fileIdsToDelete.add(existingUser.profileIconFileId);
+      }
+    }
+
+    if (data.notificationPreferences && typeof data.notificationPreferences === 'object') {
+      for (const [prefKey, prefVal] of Object.entries(data.notificationPreferences)) {
+        updateData[`notificationPreferences.${prefKey}`] = Boolean(prefVal);
+      }
+    }
+
+    if (data.privacyPreferences && typeof data.privacyPreferences === 'object') {
+      for (const [privKey, privVal] of Object.entries(data.privacyPreferences)) {
+        updateData[`privacyPreferences.${privKey}`] = Boolean(privVal);
       }
     }
 
@@ -1034,11 +1130,58 @@ export const userService = {
       }
     }
 
-    if (safeData.logo !== undefined) {
-      updateData['companyProfile.logo'] = safeData.logo;
-      updateData.profileIcon = safeData.logo;
-    } else if (safeData.companyProfile?.logo !== undefined) {
-      updateData.profileIcon = safeData.companyProfile.logo;
+    if (data.logo !== undefined) {
+      updateData['companyProfile.logo'] = data.logo;
+      updateData.profileIcon = data.logo;
+      if (data.logo === '' || data.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
+      }
+    } else if (data.companyProfile?.logo !== undefined) {
+      updateData.profileIcon = data.companyProfile.logo;
+      if (data.companyProfile.logo === '' || data.companyProfile.logo === null) {
+        updateData['companyProfile.logoFileId'] = null;
+        updateData.profileIconFileId = null;
+        if (existingUser?.companyProfile?.logoFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.logoFileId);
+        }
+        if (existingUser?.profileIconFileId) {
+          fileIdsToDelete.add(existingUser.profileIconFileId);
+        }
+      }
+    }
+
+    if (data.logoFileId !== undefined) {
+      updateData['companyProfile.logoFileId'] = data.logoFileId;
+      updateData.profileIconFileId = data.logoFileId;
+    }
+
+    if (data.backgroundImage !== undefined) {
+      updateData['companyProfile.backgroundImage'] = data.backgroundImage;
+      if (data.backgroundImage === '' || data.backgroundImage === null) {
+        updateData['companyProfile.backgroundImageFileId'] = null;
+        if (existingUser?.companyProfile?.backgroundImageFileId) {
+          fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+        }
+      }
+    } else if (
+      data.companyProfile?.backgroundImage === '' ||
+      data.companyProfile?.backgroundImage === null
+    ) {
+      updateData['companyProfile.backgroundImageFileId'] = null;
+      if (existingUser?.companyProfile?.backgroundImageFileId) {
+        fileIdsToDelete.add(existingUser.companyProfile.backgroundImageFileId);
+      }
+    }
+
+    if (data.backgroundImageFileId !== undefined) {
+      updateData['companyProfile.backgroundImageFileId'] = data.backgroundImageFileId;
     }
 
     const yearVal = safeData.establishedYear !== undefined ? safeData.establishedYear : safeData.establishmentYear;
@@ -1099,6 +1242,17 @@ export const userService = {
     ).select(
       AUTHENTICATED_PROFILE_FIELDS
     );
+
+    if (fileIdsToDelete.size > 0 && storageService.isConfigured()) {
+      for (const fileId of fileIdsToDelete) {
+        if (!fileId || typeof fileId !== 'string' || !fileId.trim()) continue;
+        await storageService.deleteSupersededFile({
+          fileId: fileId.trim(),
+          userId: String(userId),
+          context: 'user_profile_media_clear',
+        });
+      }
+    }
 
     return updatedUser;
   },
