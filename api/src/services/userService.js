@@ -316,7 +316,17 @@ const hashOtp = (otp) => {
 };
 
 const getJwtSecrets = () => {
-  const jwtSecret = process.env.JWT_SECRET || 'dev_secret_key_showmyskills_2026';
+  const configured = process.env.JWT_SECRET;
+  const placeholders = new Set([
+    'dev_secret_key_showmyskills_2026',
+    'replace-this-with-a-long-random-secret-before-deployment',
+  ]);
+  if (process.env.NODE_ENV === 'production') {
+    if (!configured || configured.length < 32 || placeholders.has(configured)) {
+      throw new Error('CRITICAL: JWT_SECRET must be set to a strong (>=32 chars) secret in production.');
+    }
+  }
+  const jwtSecret = configured || 'dev_secret_key_showmyskills_2026';
   const refreshSecret =
     process.env.JWT_REFRESH_SECRET || `${jwtSecret}_refresh_showmyskills_secret`;
   return { jwtSecret, refreshSecret };
@@ -333,7 +343,7 @@ export const generateTokenPair = async (user) => {
       roleTag: user.roleTag,
     },
     jwtSecret,
-    { expiresIn: '15m' }
+    { expiresIn: '15m', algorithm: 'HS256' }
   );
 
   const refreshToken = jwt.sign(
@@ -343,7 +353,7 @@ export const generateTokenPair = async (user) => {
       jti: Math.random().toString(36).substring(2) + Date.now().toString(36),
     },
     refreshSecret,
-    { expiresIn: '7d' }
+    { expiresIn: '7d', algorithm: 'HS256' }
   );
 
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);

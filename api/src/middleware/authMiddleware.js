@@ -1,6 +1,22 @@
 
 import jwt from 'jsonwebtoken';
 
+const PLACEHOLDER_SECRETS = new Set([
+  'dev_secret_key_showmyskills_2026',
+  'replace-this-with-a-long-random-secret-before-deployment',
+]);
+
+export function resolveJwtSecret() {
+  const configured = process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    if (!configured || configured.length < 32 || PLACEHOLDER_SECRETS.has(configured)) {
+      throw new Error('CRITICAL: JWT_SECRET must be set to a strong (>=32 chars) secret in production.');
+    }
+    return configured;
+  }
+  return configured || 'dev_secret_key_showmyskills_2026';
+}
+
 export const authMiddleware = (req, res, next) => {
   const authorization = req.headers.authorization;
 
@@ -20,10 +36,18 @@ export const authMiddleware = (req, res, next) => {
     });
   }
 
-  const jwtSecret = process.env.JWT_SECRET || 'dev_secret_key_showmyskills_2026';
+  let jwtSecret;
+  try {
+    jwtSecret = resolveJwtSecret();
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Server authentication configuration error',
+    });
+  }
 
   try {
-    const decoded = jwt.verify(token, jwtSecret);
+    const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] });
 
     if (!decoded.sub) {
       return res.status(401).json({
