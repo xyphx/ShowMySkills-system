@@ -79,7 +79,7 @@ function AdminUsersContent() {
       setActiveRole("all");
     }
   }, [searchParams]);
-  const [selectedTagFilter, setSelectedTagFilter] = useState("all"); // "all" | "Regular Student" | "Ambassador"
+  const [selectedTagFilter, setSelectedTagFilter] = useState("all"); // "all" | "Student" | "Contributor" | "Promoter" | "Ambassador" | "Maintainer" | "Admin"
   const [selectedYearFilter, setSelectedYearFilter] = useState("all"); // "all" | "2026" | "missing" etc.
   const [statusFilter, setStatusFilter] = useState("all"); // "all" | "verified" | "unverified"
   const [searchQuery, setSearchQuery] = useState("");
@@ -136,7 +136,7 @@ function AdminUsersContent() {
             u.companyProfile?.isVerified
           );
 
-          // Legacy community tags are grouped with Regular Student without changing role/permissions.
+          // Default Student tag is hidden in UI; special tags display as badges.
           const displayTag = resolveStudentRoleTag(u.roleTag);
 
           return {
@@ -208,7 +208,7 @@ function AdminUsersContent() {
     fetchUsers();
   }, [fetchUsers]);
 
-  // Handle student community tag change (strictly Regular Student or Ambassador).
+  // Handle student community tag change.
   // The account role is never touched; a failed request restores the previous tag.
   const handleTagChange = async (studentId, newTag) => {
     const target = users.find((s) => s.id === studentId);
@@ -651,7 +651,7 @@ function AdminUsersContent() {
                           )}
                         </td>
 
-                        {/* Student Community Tag Governance (Regular Student or Ambassador strictly) */}
+                        {/* Student Community Tag Governance */}
                         <td className="py-4 px-6">
                           {st.isStudent ? (
                             <div className="flex items-center gap-2">

@@ -385,8 +385,6 @@ userSchema.index({
 userSchema.pre('validate', function normalizeLegacyRoleTag(next) {
   const canonicalTags = {
     student: 'Student',
-    'regular student': 'Student',
-    regular: 'Student',
     contributor: 'Contributor',
     promoter: 'Promoter',
     ambassador: 'Ambassador',

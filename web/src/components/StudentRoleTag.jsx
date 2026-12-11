@@ -80,8 +80,6 @@ export const STUDENT_ROLE_TAGS = {
 
 const CANONICAL_TAG_MAP = {
   student: "Student",
-  "regular student": "Student",
-  regular: "Student",
   contributor: "Contributor",
   promoter: "Promoter",
   ambassador: "Ambassador",
