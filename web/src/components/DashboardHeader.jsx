@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Building2,
+  ChevronDown,
 } from "lucide-react";
 import { useSidebar } from "@/context/SidebarContext";
 import { notificationService, authService, tokenStorage } from "@/services/apiClient";
@@ -274,9 +275,13 @@ export default function DashboardHeader({
             {/* Interactive Company Avatar & Profile Dropdown */}
             <div className="relative" ref={profileRef}>
               <button
-                onClick={() => setShowProfileMenu((prev) => !prev)}
+                type="button"
+                onClick={() => {
+                  setShowProfileMenu(false);
+                  router.push("/company/profile");
+                }}
                 id="header-avatar-btn"
-                aria-label="Company Profile Menu"
+                aria-label="Open company profile"
                 className="w-9 h-9 rounded-full bg-[#1F2937] text-white flex items-center justify-center text-xs font-bold cursor-pointer hover:ring-2 hover:ring-gray-700/30 transition-all shadow-xs"
               >
                 {user?.companyProfile?.companyName
@@ -284,6 +289,15 @@ export default function DashboardHeader({
                   : user?.name
                   ? user.name.charAt(0).toUpperCase()
                   : "CO"}
+              </button>
+              <button
+                type="button"
+                aria-label="Company account menu"
+                aria-expanded={showProfileMenu}
+                onClick={() => setShowProfileMenu((previous) => !previous)}
+                className="absolute -bottom-1 -right-1 rounded-full bg-white border border-slate-200 text-slate-700 p-0.5"
+              >
+                <ChevronDown className="w-3 h-3" />
               </button>
 
               {/* Profile Dropdown Menu */}
