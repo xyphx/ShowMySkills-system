@@ -13,6 +13,16 @@ export const authController = {
     }
   },
 
+  googleAuth: async (req, res, next) => {
+    try {
+      const { accessToken, idToken, role } = req.body;
+      const user = await userService.authenticateWithGoogle({ accessToken, idToken, role });
+      res.json({ success: true, data: user });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   getTwoFactor: async (req, res, next) => {
     try {
       const user = await User.findById(req.user.id).select('twoFactorEnabled +twoFactorConfirmedAt');

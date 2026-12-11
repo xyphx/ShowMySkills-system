@@ -235,6 +235,7 @@ router.get('/two-factor', authMiddleware, authController.getTwoFactor);
  */
 router.post('/send-otp', otpRateLimiter, authController.sendOtp);
 router.post('/verify-otp', otpRateLimiter, authController.verifyOtp);
+router.post('/google', authRateLimiter, authController.googleAuth);
 
 router.post(
   '/register',

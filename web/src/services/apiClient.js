@@ -385,6 +385,21 @@ export const authService = {
     return res;
   },
 
+  googleAuth: async ({ accessToken, idToken, role }) => {
+    const res = await apiRequest("/auth/google", "POST", { accessToken, idToken, role });
+    const payload = res?.data;
+    const token = payload?.accessToken || payload?.token;
+    if (!token) {
+      throw new Error(res?.message || "Google authentication response did not include an access token.");
+    }
+    tokenStorage.setTokens({
+      accessToken: token,
+      refreshToken: payload.refreshToken,
+    });
+    storeUserProfile(payload);
+    return res;
+  },
+
   updateTwoFactor: (enabled, challengeId, code) =>
     apiRequest("/auth/two-factor", "POST", { enabled, challengeId, code }),
 

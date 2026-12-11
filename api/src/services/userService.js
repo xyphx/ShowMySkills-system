@@ -517,6 +517,167 @@ export const userService = {
     };
   },
 
+  authenticateWithGoogle: async ({ accessToken, idToken, role = null } = {}) => {
+    const googleClientId =
+      process.env.GOOGLE_CLIENT_ID ||
+      '151749810186-rh96r1afb7q99c4be02uje6hbl7ck79m.apps.googleusercontent.com';
+
+    if (!accessToken && !idToken) {
+      const error = new Error('Google authorization token is required');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const requestedRole = role ? String(role).trim().toLowerCase() : null;
+    if (requestedRole && !['student', 'company'].includes(requestedRole)) {
+      const error = new Error(
+        `Google sign-in is not supported for ${requestedRole} accounts. Please sign in using your email and password.`
+      );
+      error.statusCode = 403;
+      throw error;
+    }
+
+    let googleProfile = null;
+
+    if (accessToken) {
+      const tokenInfoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+      );
+      if (!tokenInfoRes.ok) {
+        const error = new Error('Invalid or expired Google access token');
+        error.statusCode = 401;
+        throw error;
+      }
+      const tokenInfo = await tokenInfoRes.json();
+      if (
+        googleClientId &&
+        tokenInfo.aud !== googleClientId &&
+        tokenInfo.azp !== googleClientId
+      ) {
+        const error = new Error('Google token client mismatch');
+        error.statusCode = 401;
+        throw error;
+      }
+
+      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!userInfoRes.ok) {
+        const error = new Error('Failed to retrieve Google user profile');
+        error.statusCode = 401;
+        throw error;
+      }
+      googleProfile = await userInfoRes.json();
+    } else if (idToken) {
+      const tokenInfoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+      );
+      if (!tokenInfoRes.ok) {
+        const error = new Error('Invalid or expired Google ID token');
+        error.statusCode = 401;
+        throw error;
+      }
+      const tokenInfo = await tokenInfoRes.json();
+      if (googleClientId && tokenInfo.aud !== googleClientId) {
+        const error = new Error('Google token client mismatch');
+        error.statusCode = 401;
+        throw error;
+      }
+      googleProfile = tokenInfo;
+    }
+
+    const emailVerified =
+      googleProfile?.email_verified === true || googleProfile?.email_verified === 'true';
+    const normalizedEmail = String(googleProfile?.email || '').trim().toLowerCase();
+
+    if (!normalizedEmail || !emailVerified) {
+      const error = new Error('A verified Google email address is required');
+      error.statusCode = 401;
+      throw error;
+    }
+
+    let user = await User.findOne({ email: normalizedEmail });
+
+    if (user) {
+      const actualRole = String(user.role || '').trim().toLowerCase();
+      if (actualRole === 'admin') {
+        const error = new Error(
+          'Google sign-in is not supported for admin accounts. Please sign in using your email and password.'
+        );
+        error.statusCode = 403;
+        throw error;
+      }
+      if (requestedRole && actualRole !== requestedRole) {
+        const article = requestedRole === 'admin' ? 'an' : 'a';
+        const roleLabel = requestedRole.charAt(0).toUpperCase() + requestedRole.slice(1);
+        const error = new Error(
+          `This account is not registered as ${article} ${roleLabel} account. Choose the correct account type.`
+        );
+        error.statusCode = 403;
+        error.code = 'ROLE_MISMATCH';
+        throw error;
+      }
+
+      let dirty = false;
+      if (!user.emailVerified) {
+        user.emailVerified = true;
+        dirty = true;
+      }
+      if (!user.profileIcon && googleProfile?.picture) {
+        user.profileIcon = googleProfile.picture;
+        dirty = true;
+      }
+      if (dirty) {
+        await user.save({ validateModifiedOnly: true });
+      }
+    } else {
+      const targetRole = requestedRole || 'student';
+      const displayName =
+        String(googleProfile?.name || '').trim() || normalizedEmail.split('@')[0];
+      const randomPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+
+      const userPayload = {
+        name: displayName,
+        email: normalizedEmail,
+        phone: '',
+        password: randomPassword,
+        role: targetRole,
+        roleTag: targetRole === 'student' ? 'Regular Student' : null,
+        profileIcon: googleProfile?.picture || '',
+        emailVerified: true,
+      };
+
+      if (targetRole === 'company') {
+        userPayload.companyProfile = {
+          companyName: displayName,
+          website: '',
+        };
+      }
+
+      userPayload.completionPercentage = calculateProfileCompletion(userPayload);
+      user = await User.create(userPayload);
+    }
+
+    const tokens = await generateTokenPair(user);
+
+    const userObj = user.toObject();
+    delete userObj.password;
+    delete userObj.refreshTokens;
+    delete userObj.emailVerificationOtp;
+    delete userObj.emailVerificationOtpExpires;
+    delete userObj.passwordResetOtp;
+    delete userObj.passwordResetOtpExpires;
+    delete userObj.twoFactorConfirmedAt;
+
+    return {
+      id: user._id.toString(),
+      ...userObj,
+      ...tokens,
+      token: tokens.accessToken,
+      user: userObj,
+    };
+  },
+
   refreshAccessToken: async (refreshToken) => {
     if (!refreshToken) {
       const error = new Error('Refresh token is required');
