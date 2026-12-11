@@ -210,6 +210,9 @@ export const applicationController = {
   // Student gets their submitted applications
   getMyApplications: async (req, res, next) => {
     try {
+      if (req.user.role !== 'student') {
+        return res.status(403).json({ success: false, message: 'Student access is required.' });
+      }
       const studentId = req.user.id;
       const applications = await Application.find({ student: studentId })
         .populate('internship')
