@@ -71,7 +71,8 @@ export default function ReputationCard({ data }) {
       {/* ──── View Details Link ──── */}
       <div className="flex justify-end mt-5 pt-4 border-t border-gray-50">
         <a
-          href="#"
+          href="#skills-card"
+          aria-label="View verified skills that contribute to your reputation score"
           className="text-sm font-semibold text-[#4B9C93] hover:text-[#3d867e] flex items-center gap-1 transition-colors"
         >
           View Details
