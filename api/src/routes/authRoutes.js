@@ -117,6 +117,7 @@ router.post('/login', authRateLimiter, validateLogin, authController.login);
  *         description: Verification email could not be delivered.
  */
 router.post('/two-factor', authMiddleware, authRateLimiter, authController.updateTwoFactor);
+router.get('/two-factor', authMiddleware, authController.getTwoFactor);
 
 /**
  * @openapi

@@ -13,6 +13,18 @@ export const authController = {
     }
   },
 
+  getTwoFactor: async (req, res, next) => {
+    try {
+      const user = await User.findById(req.user.id).select('twoFactorEnabled +twoFactorConfirmedAt');
+      if (!user) return res.status(404).json({ success: false, message: 'Account not found.' });
+      return res.json({ success: true, data: {
+        twoFactorEnabled: Boolean(user.twoFactorEnabled && user.twoFactorConfirmedAt),
+      } });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   updateTwoFactor: async (req, res, next) => {
     try {
       const { enabled, challengeId, code } = req.body;

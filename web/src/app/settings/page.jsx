@@ -206,7 +206,6 @@ export default function SettingsPage() {
       });
       setProfileIcon(user.profileIcon || user.avatarUrl || "");
 
-      setTwoFactor(Boolean(user.twoFactorEnabled));
 
       if (user.notificationPreferences) {
         setNotifs((prev) => ({ ...prev, ...user.notificationPreferences }));
@@ -435,6 +434,15 @@ export default function SettingsPage() {
       window.location.href = "/login";
     }
   };
+
+  useEffect(() => {
+    if (!effectiveRole) return;
+    let active = true;
+    apiRequest("/auth/two-factor").then(({ data }) => {
+      if (active) setTwoFactor(Boolean(data?.twoFactorEnabled));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [effectiveRole]);
 
   const handleTwoFactor = async () => {
     if (factorBusy) return;

@@ -240,7 +240,7 @@ test('Server Authorization: Admin cannot update student/company/college fields, 
   assert.equal(updateCalled, false, 'Blocked payloads must never reach findByIdAndUpdate');
 });
 
-test('Server Authorization: Admin can update own name, avatar, 2FA, password, and admin notification alerts', async (t) => {
+test('Server Authorization: Admin can update settings but 2FA requires confirmation', async (t) => {
   const originalFindById = User.findById;
   const originalFindByIdAndUpdate = User.findByIdAndUpdate;
 
@@ -300,7 +300,8 @@ test('Server Authorization: Admin can update own name, avatar, 2FA, password, an
       supportTickets: true,
     },
   });
-  assert.equal(updatedSettings.twoFactorEnabled, true);
+  assert.equal(updatedSettings.twoFactorEnabled, false);
+  assert.equal(capturedUpdates[1].$set.twoFactorEnabled, undefined);
   assert.equal(capturedUpdates[1].$set['notificationPreferences.verificationReviews'], false);
   assert.equal(capturedUpdates[1].$set['notificationPreferences.supportTickets'], true);
   assert.equal(await bcrypt.compare('NewSecure@456', adminUserDoc.password), true);

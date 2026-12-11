@@ -29,7 +29,7 @@ const AUTHENTICATED_PROFILE_FIELDS = [
   'college course branch graduationYear experienceLevel',
   'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
   'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
-  'companyProfile collegeProfile notificationPreferences privacyPreferences twoFactorEnabled createdAt updatedAt',
+  'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',
 ].join(' ');
 
 const PUBLIC_PROFILE_FIELDS = [
@@ -965,7 +965,7 @@ export const userService = {
   },
 
   getCurrentUserById: async (userId) => {
-    const user = await User.findById(userId).select(`${AUTHENTICATED_PROFILE_FIELDS} +twoFactorConfirmedAt`);
+    const user = await User.findById(userId).select(AUTHENTICATED_PROFILE_FIELDS);
     if (!user) {
       const error = new Error('User not found');
       error.statusCode = 404;
@@ -973,8 +973,6 @@ export const userService = {
     }
     await synchronizeCompletion(user, true);
     const safeUser = sanitizeUserForClient(user, { includeSessionCount: true });
-    safeUser.twoFactorEnabled = Boolean(user.twoFactorEnabled && user.twoFactorConfirmedAt);
-    delete safeUser.twoFactorConfirmedAt;
     if (typeof safeUser.activeSessionCount !== 'number' && mongoose.connection.readyState === 1 && typeof User.aggregate === 'function') {
       try {
         const [sessionData] = await User.aggregate([
