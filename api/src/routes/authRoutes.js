@@ -294,6 +294,8 @@ router.post(
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.post('/verify-email', otpRateLimiter, authController.verifyEmail);
+router.post('/verify-email-link', otpRateLimiter, authController.verifyEmailLink);
+router.get('/verify-email-link', otpRateLimiter, authController.verifyEmailLink);
 
 /**
  * @openapi
@@ -338,6 +340,8 @@ router.post('/verify-email', otpRateLimiter, authController.verifyEmail);
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.post('/forgot-password', authRateLimiter, authController.forgotPassword);
+router.post('/delete-account/request-otp', authenticate, otpRateLimiter, authController.requestAccountDeletionOtp);
+router.post('/delete-account/confirm', authenticate, otpRateLimiter, authController.confirmAccountDeletion);
 
 /**
  * @openapi

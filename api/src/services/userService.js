@@ -837,7 +837,29 @@ export const userService = {
 
     if (!isEmailPreVerified) {
       try {
-        await emailService.sendVerificationOtp(normalizedEmail, otp);
+        const appUrl = (process.env.APP_URL || 'https://showmyskills.xyphx.com').replace(/\/$/, '');
+        const rawVerificationToken = crypto.randomBytes(32).toString('hex');
+        const tokenHash = hashOtp(rawVerificationToken);
+        await OtpVerification.findOneAndUpdate(
+          { target: normalizedEmail, type: 'email_verification_link' },
+          {
+            otpHash: tokenHash,
+            expiresAt: otpExpiresAt,
+            attempts: 0,
+            lastSentAt: new Date(),
+            verified: false,
+            used: false,
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        const verificationUrl = `${appUrl}/verify-email?token=${rawVerificationToken}&email=${encodeURIComponent(normalizedEmail)}`;
+        await emailService.sendEmailVerificationLink({
+          to: normalizedEmail,
+          name: user.name,
+          verificationUrl,
+          otp,
+          expiresInMinutes: 15,
+        });
       } catch (e) {
         console.warn('Email dispatch failed, continuing:', e.message);
       }
@@ -929,7 +951,14 @@ export const userService = {
     );
 
     try {
-      await emailService.sendVerificationOtp(normalizedEmail, plainOtp);
+      const appUrl = (process.env.APP_URL || 'https://showmyskills.xyphx.com').replace(/\/$/, '');
+      await emailService.sendEmailVerificationLink({
+        to: normalizedEmail,
+        name: 'there',
+        verificationUrl: `${appUrl}/signup?email=${encodeURIComponent(normalizedEmail)}`,
+        otp: plainOtp,
+        expiresInMinutes: 10,
+      });
     } catch (e) {
       console.warn('[UserService] Email dispatch failed, continuing:', e.message);
     }
@@ -1052,28 +1081,111 @@ export const userService = {
     };
   },
 
-  sendPasswordResetOtp: async (email) => {
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+  verifyEmailLink: async (email, token) => {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !token) {
+      const error = new Error('Email and verification token are required');
+      error.statusCode = 400;
+      throw error;
+    }
 
+    const tokenHash = hashOtp(String(token).trim());
+    const record = await OtpVerification.findOne({
+      target: normalizedEmail,
+      type: 'email_verification_link',
+      used: false,
+    });
+
+    if (!record || record.otpHash !== tokenHash) {
+      const error = new Error('Invalid or expired verification link');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (record.expiresAt && record.expiresAt < new Date()) {
+      const error = new Error('Verification link has expired. Please request a new one.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const user = await User.findOne({ email: normalizedEmail });
     if (!user) {
-      const error = new Error('No account found with this email address');
+      const error = new Error('User not found');
       error.statusCode = 404;
       throw error;
     }
 
-    const otp = generateOtp();
-    user.passwordResetOtp = otp;
-    user.passwordResetOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
+    user.emailVerified = true;
+    user.emailVerificationOtp = null;
+    user.emailVerificationOtpExpires = null;
     await user.save({ validateModifiedOnly: true });
 
+    record.verified = true;
+    record.verifiedAt = new Date();
+    record.used = true;
+    await record.save();
+
+    return { success: true, message: 'Email verified successfully' };
+  },
+
+  sendPasswordResetOtp: async (email) => {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      const error = new Error('A valid email address is required');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const user = await User.findOne({ email: normalizedEmail });
+
+    // Protect against email enumeration
+    if (!user) {
+      return {
+        success: true,
+        message: 'If an account exists for this email, password recovery instructions have been sent.',
+      };
+    }
+
+    const otp = generateOtp();
+    const rawResetToken = crypto.randomBytes(32).toString('hex');
+    const resetExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    user.passwordResetOtp = otp;
+    user.passwordResetOtpExpires = resetExpiresAt;
+    await user.save({ validateModifiedOnly: true });
+
+    await OtpVerification.findOneAndUpdate(
+      { target: normalizedEmail, type: 'password_reset' },
+      {
+        otpHash: hashOtp(rawResetToken),
+        expiresAt: resetExpiresAt,
+        attempts: 0,
+        lastSentAt: new Date(),
+        verified: false,
+        used: false,
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    const appUrl = (process.env.APP_URL || 'https://showmyskills.xyphx.com').replace(/\/$/, '');
+    const resetUrl = `${appUrl}/forgot-password?token=${rawResetToken}&email=${encodeURIComponent(normalizedEmail)}`;
+
     try {
-      await emailService.sendVerificationOtp(normalizedEmail, otp);
+      await emailService.sendForgotPasswordLink({
+        to: normalizedEmail,
+        name: user.name,
+        resetUrl,
+        otp,
+        expiresInMinutes: 15,
+      });
     } catch (e) {
       console.warn('Password reset email dispatch warning:', e.message);
     }
 
-    return { success: true, message: 'Password recovery OTP sent to your email.' };
+    return {
+      success: true,
+      message: 'If an account exists for this email, password recovery instructions have been sent.',
+    };
   },
 
   verifyPasswordResetOtp: async (email, otp) => {
@@ -1101,8 +1213,8 @@ export const userService = {
     return { success: true, message: 'OTP verified successfully.' };
   },
 
-  resetPassword: async (email, otp, newPassword) => {
-    const normalizedEmail = String(email).trim().toLowerCase();
+  resetPassword: async (email, otp, newPassword, token = null) => {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail });
 
     if (!user) {
@@ -1111,10 +1223,44 @@ export const userService = {
       throw error;
     }
 
-    if (!user.passwordResetOtp || user.passwordResetOtp !== String(otp)) {
-      const error = new Error('Invalid or expired OTP code');
+    if (!newPassword || String(newPassword).length < 6) {
+      const error = new Error('New password must be at least 6 characters long');
       error.statusCode = 400;
       throw error;
+    }
+
+    if (token) {
+      const tokenHash = hashOtp(String(token).trim());
+      const tokenRecord = await OtpVerification.findOne({
+        target: normalizedEmail,
+        type: 'password_reset',
+        used: false,
+      });
+      if (!tokenRecord || tokenRecord.otpHash !== tokenHash) {
+        const error = new Error('Invalid or expired reset link');
+        error.statusCode = 400;
+        throw error;
+      }
+      if (tokenRecord.expiresAt && tokenRecord.expiresAt < new Date()) {
+        const error = new Error('Reset link has expired. Please request a new one.');
+        error.statusCode = 400;
+        throw error;
+      }
+      tokenRecord.used = true;
+      tokenRecord.verified = true;
+      tokenRecord.verifiedAt = new Date();
+      await tokenRecord.save();
+    } else {
+      if (!user.passwordResetOtp || user.passwordResetOtp !== String(otp)) {
+        const error = new Error('Invalid or expired OTP code');
+        error.statusCode = 400;
+        throw error;
+      }
+      if (user.passwordResetOtpExpires && user.passwordResetOtpExpires < new Date()) {
+        const error = new Error('OTP code has expired. Please request a new one.');
+        error.statusCode = 400;
+        throw error;
+      }
     }
 
     user.password = await bcrypt.hash(newPassword, 10);
@@ -1123,6 +1269,137 @@ export const userService = {
     await user.save({ validateModifiedOnly: true });
 
     return { success: true, message: 'Password updated successfully. You can now log in.' };
+  },
+
+  requestAccountDeletionOtp: async (userId) => {
+    const user = await User.findById(userId).select('name email');
+    if (!user) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const normalizedEmail = String(user.email).trim().toLowerCase();
+    const existingOtp = await OtpVerification.findOne({
+      target: normalizedEmail,
+      type: 'account_deletion',
+    });
+
+    const now = new Date();
+    if (existingOtp && !existingOtp.used) {
+      const elapsedSinceLastSend = now.getTime() - existingOtp.lastSentAt.getTime();
+      if (elapsedSinceLastSend < RATE_LIMIT_COOLDOWN_MS) {
+        const remainingSec = Math.ceil((RATE_LIMIT_COOLDOWN_MS - elapsedSinceLastSend) / 1000);
+        const err = new Error(`Please wait ${remainingSec} seconds before requesting a new code.`);
+        err.statusCode = 429;
+        throw err;
+      }
+
+      const isWithinResendWindow =
+        now.getTime() - existingOtp.updatedAt.getTime() < RESEND_WINDOW_MS;
+      if (isWithinResendWindow && existingOtp.resendCount >= MAX_RESENDS_WINDOW) {
+        const err = new Error('Maximum resend attempts reached. Please try again after 15 minutes.');
+        err.statusCode = 429;
+        throw err;
+      }
+    }
+
+    const plainOtp = generateOtp();
+    const otpHash = hashOtp(plainOtp);
+    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+
+    await OtpVerification.findOneAndUpdate(
+      { target: normalizedEmail, type: 'account_deletion' },
+      {
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        resendCount: existingOtp ? existingOtp.resendCount + 1 : 1,
+        lastSentAt: now,
+        verified: false,
+        verifiedAt: null,
+        used: false,
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    await emailService.sendAccountDeletionOtp({
+      to: normalizedEmail,
+      name: user.name,
+      otp: plainOtp,
+      expiresInMinutes: 10,
+    });
+
+    return {
+      success: true,
+      message: 'Account deletion verification OTP sent to your registered email.',
+    };
+  },
+
+  confirmAccountDeletion: async (userId, otp) => {
+    const cleanOtp = String(otp || '').trim();
+    if (!cleanOtp) {
+      const err = new Error('Verification OTP is required to delete your account.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const user = await User.findById(userId).select('email');
+    if (!user) {
+      const err = new Error('User not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const normalizedEmail = String(user.email).trim().toLowerCase();
+    const record = await OtpVerification.findOne({
+      target: normalizedEmail,
+      type: 'account_deletion',
+      used: false,
+    });
+
+    if (!record) {
+      const err = new Error('No active account deletion request found. Please request a new OTP.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (record.expiresAt < new Date()) {
+      const err = new Error('OTP code has expired. Please request a new one.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+      const err = new Error('Maximum verification attempts reached. Please request a new OTP.');
+      err.statusCode = 429;
+      throw err;
+    }
+
+    if (hashOtp(cleanOtp) !== record.otpHash) {
+      record.attempts += 1;
+      await record.save();
+      const remaining = Math.max(0, MAX_OTP_ATTEMPTS - record.attempts);
+      const err = new Error(
+        remaining > 0
+          ? `Invalid OTP code. ${remaining} attempt(s) remaining.`
+          : 'Maximum verification attempts reached. Please request a new OTP.'
+      );
+      err.statusCode = remaining > 0 ? 400 : 429;
+      throw err;
+    }
+
+    record.verified = true;
+    record.verifiedAt = new Date();
+    record.used = true;
+    await record.save();
+
+    await User.findByIdAndDelete(user._id);
+
+    return {
+      success: true,
+      message: 'Your account has been permanently deleted.',
+    };
   },
 
   getCurrentUserById: async (userId) => {
