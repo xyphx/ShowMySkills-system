@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -44,19 +44,16 @@ export default function StudentPeoplePage({
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [visibleCount, setVisibleCount] = useState(6);
+  const [navigationMode, setNavigationMode] = useState("scroll");
+  const [visiblePage, setVisiblePage] = useState(1);
+  const [apiPage, setApiPage] = useState(1);
+  const [hasMorePeople, setHasMorePeople] = useState(true);
+  const [pageError, setPageError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const loadMoreRef = useRef(null);
 
-  // Lazy load more on scroll — no dependency on filteredCandidates to avoid TDZ error
   useEffect(() => {
-    function handleScroll() {
-      if (
-        window.innerHeight + window.scrollY >=
-        document.documentElement.scrollHeight - 300
-      ) {
-        setVisibleCount((prev) => prev + 6);
-      }
-    }
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    if (localStorage.getItem("people-navigation") === "pages") setNavigationMode("pages");
   }, []);
 
   useEffect(() => {
@@ -73,8 +70,8 @@ export default function StudentPeoplePage({
   // Fetch real users from MongoDB via Express API
   useEffect(() => {
     let isMounted = true;
-    setLoading(true);
-    peopleService.list({ role: "student" }).then((data) => {
+    setPageError(false);
+    peopleService.listPage({ role: "student", page: apiPage, limit: 24 }).then(({ data, pagination }) => {
       if (!isMounted) return;
       if (Array.isArray(data)) {
         const formatted = data.map((u, i) => {
@@ -97,16 +94,22 @@ export default function StudentPeoplePage({
             projects: u.projects || [],
           };
         });
-        setCandidates(formatted);
+        setCandidates((previous) => apiPage === 1 ? formatted : [...new Map(
+          [...previous, ...formatted].map((candidate) => [candidate.id, candidate])
+        ).values()]);
+        setHasMorePeople(apiPage < pagination?.totalPages);
       }
       setLoading(false);
     }).catch(() => {
-      if (isMounted) setLoading(false);
+      if (isMounted) {
+        setPageError(true);
+        setLoading(false);
+      }
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [apiPage, retryCount]);
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -180,6 +183,32 @@ export default function StudentPeoplePage({
       );
     });
   }, [candidates, searchQuery, selectedRole, minScore]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredCandidates.length / 6));
+  const currentPage = Math.min(visiblePage, pageCount);
+  const requestedCount = navigationMode === "pages" ? visiblePage * 6 : visibleCount;
+  const shownCandidates = navigationMode === "pages"
+    ? filteredCandidates.slice((currentPage - 1) * 6, currentPage * 6)
+    : filteredCandidates.slice(0, visibleCount);
+
+  useEffect(() => {
+    if (!loading && hasMorePeople && !pageError && filteredCandidates.length < requestedCount) {
+      setLoading(true);
+      setApiPage((page) => page + 1);
+    }
+  }, [filteredCandidates.length, hasMorePeople, loading, pageError, requestedCount]);
+
+  useEffect(() => {
+    const target = loadMoreRef.current;
+    if (!target || navigationMode !== "scroll" || loading || pageError) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setVisibleCount((count) => count + 6);
+    }, { rootMargin: "200px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [navigationMode, loading, pageError, visibleCount]);
+
+  useEffect(() => setVisiblePage(1), [searchQuery, selectedRole, minScore]);
 
   // Unique roles for filter dropdown
   const uniqueRoles = useMemo(() => {
@@ -375,7 +404,22 @@ export default function StudentPeoplePage({
           <div className="px-3 sm:px-8 pb-8">
 
           {/* ──── Talent Grid ──── */}
-          {loading ? (
+          <label className="flex items-center justify-end gap-2 mb-3 text-xs text-gray-600">
+            Navigation
+            <select
+              value={navigationMode}
+              onChange={(event) => {
+                const mode = event.target.value;
+                setNavigationMode(mode);
+                localStorage.setItem("people-navigation", mode);
+              }}
+              className="rounded-lg border border-gray-200 bg-white px-2 py-1"
+            >
+              <option value="scroll">Infinite scroll</option>
+              <option value="pages">Numbered pages</option>
+            </select>
+          </label>
+          {loading && candidates.length === 0 ? (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 lg:gap-6">
               {[1, 2, 3, 4, 5, 6, 7, 8].map((sk) => (
                 <div
@@ -420,7 +464,7 @@ export default function StudentPeoplePage({
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 lg:gap-6">
-              {filteredCandidates.slice(0, visibleCount).map((candidate) => {
+              {shownCandidates.map((candidate) => {
                 const isStarred = starredIds.has(candidate.id);
 
                 return (
@@ -555,8 +599,8 @@ export default function StudentPeoplePage({
           )}
 
           {/* ──── Lazy Loading Indicator ──── */}
-          {visibleCount < filteredCandidates.length && (
-            <div className="flex justify-center items-center py-8">
+          {navigationMode === "scroll" && !pageError && (visibleCount < filteredCandidates.length || hasMorePeople) && (
+            <div ref={loadMoreRef} className="flex justify-center items-center py-8">
               <button
                 type="button"
                 onClick={() => setVisibleCount((prev) => prev + 6)}
@@ -566,6 +610,20 @@ export default function StudentPeoplePage({
               </button>
             </div>
           )}
+          {navigationMode === "pages" && (pageCount > 1 || hasMorePeople) && (
+            <nav aria-label="People pages" className="flex flex-wrap justify-center gap-2 py-8">
+              {Array.from({ length: pageCount }, (_, index) => index + 1).map((page) => (
+                <button key={page} type="button" aria-current={page === currentPage ? "page" : undefined}
+                  className="px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs aria-[current=page]:border-[#4B9C93]"
+                  onClick={() => setVisiblePage(page)}>{page}</button>
+              ))}
+              {hasMorePeople && <button type="button" disabled={loading || pageError}
+                className="px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs"
+                onClick={() => setVisiblePage(pageCount + 1)}>Next</button>}
+            </nav>
+          )}
+          {pageError && <button type="button" className="block mx-auto my-4 text-xs text-[#4B9C93] underline"
+            onClick={() => { setLoading(true); setRetryCount((count) => count + 1); }}>Retry loading people</button>}
           </div>
         </main>
       </div>

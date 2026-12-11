@@ -580,6 +580,8 @@ export const internshipService = {
 };
 
 export const peopleService = {
+  listPage: async (params) => apiRequest(`/users?${new URLSearchParams(params)}`),
+
   list: async (params = {}) => {
     const queryString = new URLSearchParams(params).toString();
     const endpoint = queryString ? `/users?${queryString}` : "/users";
