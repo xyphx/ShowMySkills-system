@@ -38,11 +38,15 @@ const ROLE_BADGES = {
   admin: "bg-purple-50 text-purple-700 border-purple-200",
 };
 
-// Simplified student community honor options: Regular Student (default) and Ambassador (primary honor)
+// Supported student community tags: Student (default, hidden in UI), Contributor, Promoter, Ambassador, Maintainer, Admin
 const STUDENT_TAG_OPTIONS = [
   { value: "all", label: "All" },
-  { value: "Regular Student", label: "Regular Students" },
+  { value: "Student", label: "Students (Default)" },
+  { value: "Contributor", label: "Contributors" },
+  { value: "Promoter", label: "Promoters" },
   { value: "Ambassador", label: "Ambassadors" },
+  { value: "Maintainer", label: "Maintainers" },
+  { value: "Admin", label: "Admins" },
 ];
 
 // Reference pass-out years for student filtering
@@ -659,8 +663,12 @@ function AdminUsersContent() {
                                 aria-label={`Assign honor for ${st.name}`}
                                 className="text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-[#4B9C93] focus:ring-1 focus:ring-[#4B9C93] shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                               >
-                                <option value="Regular Student">Regular Student</option>
+                                <option value="Student">Student (Default)</option>
+                                <option value="Contributor">Contributor</option>
+                                <option value="Promoter">Promoter</option>
                                 <option value="Ambassador">Ambassador</option>
+                                <option value="Maintainer">Maintainer</option>
+                                <option value="Admin">Admin</option>
                               </select>
                             </div>
                           ) : (

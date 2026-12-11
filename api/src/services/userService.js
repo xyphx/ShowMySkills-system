@@ -642,7 +642,7 @@ export const userService = {
         phone: '',
         password: randomPassword,
         role: targetRole,
-        roleTag: targetRole === 'student' ? 'Regular Student' : null,
+        roleTag: targetRole === 'student' ? 'Student' : null,
         profileIcon: googleProfile?.picture || '',
         emailVerified: true,
       };
@@ -809,7 +809,7 @@ export const userService = {
       phone: phone || '',
       password: hashedPassword,
       role,
-      roleTag: role === 'student' ? 'Regular Student' : null,
+      roleTag: role === 'student' ? 'Student' : null,
       college: college || collegeName || '',
       graduationYear: graduationYear ? Number(graduationYear) : null,
       collegeId,

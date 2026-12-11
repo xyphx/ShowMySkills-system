@@ -104,16 +104,23 @@ export const adminController = {
         }
       }
 
-      // 2. Student community tag filter (Regular Student vs Ambassador)
+      // 2. Student community tag filter
       if (roleTag && String(roleTag).toLowerCase() !== 'all') {
         const normalizedTag = String(roleTag).trim().toLowerCase();
-        if (normalizedTag === 'regular student' || normalizedTag === 'regular') {
-          // Legacy community values are grouped with regular students for safe display/filtering.
+        if (normalizedTag === 'student' || normalizedTag === 'regular student' || normalizedTag === 'regular') {
           filter.roleTag = {
-            $in: ['Regular Student', 'Regular', 'Admin', 'Maintainer', 'Promoter', 'Contributor', null],
+            $in: ['Student', 'Regular Student', 'Regular', null],
           };
+        } else if (normalizedTag === 'contributor') {
+          filter.roleTag = 'Contributor';
+        } else if (normalizedTag === 'promoter') {
+          filter.roleTag = 'Promoter';
         } else if (normalizedTag === 'ambassador') {
           filter.roleTag = 'Ambassador';
+        } else if (normalizedTag === 'maintainer') {
+          filter.roleTag = 'Maintainer';
+        } else if (normalizedTag === 'admin') {
+          filter.roleTag = 'Admin';
         }
       }
 
@@ -209,24 +216,30 @@ export const adminController = {
     }
   },
 
-  // Assign platform community tag to a student (Regular Student, Ambassador)
+  // Assign platform community tag to a student
   updateRoleTag: async (req, res, next) => {
     try {
       const { id } = req.params;
       const { roleTag } = req.body;
 
-      // Only allow essential student community tags: Regular Student and Ambassador.
-      // Admin is strictly an account role, never a student community tag.
-      let normalizedTag = roleTag;
-      if (normalizedTag === 'Regular') {
-        normalizedTag = 'Regular Student';
-      }
+      const canonicalTags = {
+        student: 'Student',
+        'regular student': 'Student',
+        regular: 'Student',
+        contributor: 'Contributor',
+        promoter: 'Promoter',
+        ambassador: 'Ambassador',
+        maintainer: 'Maintainer',
+        admin: 'Admin',
+      };
 
-      const validTags = ['Regular Student', 'Ambassador'];
-      if (!validTags.includes(normalizedTag)) {
+      const normalizedTag = canonicalTags[String(roleTag || '').trim().toLowerCase()];
+      const validTags = ['Student', 'Contributor', 'Promoter', 'Ambassador', 'Maintainer', 'Admin'];
+
+      if (!normalizedTag || !validTags.includes(normalizedTag)) {
         return res.status(400).json({
           success: false,
-          message: `Invalid student community tag. Admin is an account role, not a community tag. Valid student community honors are: ${validTags.join(', ')}`,
+          message: `Invalid student community tag. Valid tags are: ${validTags.join(', ')}`,
         });
       }
 
