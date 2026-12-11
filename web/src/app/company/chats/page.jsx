@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import {
   MessageSquare,
   Send,
@@ -16,7 +15,6 @@ import DashboardHeader from "@/components/DashboardHeader";
 import { chatService } from "@/services/apiClient";
 
 export default function CompanyChatsPage() {
-  const searchParams = useSearchParams();
   const [convList, setConvList] = useState([]);
   const [activeConv, setActiveConv] = useState(null);
   const [inputText, setInputText] = useState("");
@@ -57,7 +55,9 @@ export default function CompanyChatsPage() {
       if (isMounted && Array.isArray(res)) {
         const mapped = res.map(mapConversation);
         setConvList(mapped);
-        const targetUser = searchParams.get("user");
+        const targetUser = typeof window === "undefined"
+          ? null
+          : new URLSearchParams(window.location.search).get("user");
         const selected = mapped.find((conversation) => conversation.receiverId === targetUser) || mapped[0] || null;
         setActiveConv(selected);
         if (selected) loadMessages(selected.id).catch(() => {});
@@ -66,7 +66,7 @@ export default function CompanyChatsPage() {
     return () => {
       isMounted = false;
     };
-  }, [searchParams]);
+  }, []);
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
