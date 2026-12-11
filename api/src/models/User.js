@@ -87,12 +87,12 @@ const userSchema = new mongoose.Schema(
       enum: ['student', 'company', 'college', 'admin'],
       default: 'student',
     },
-    // Student community honor only. Legacy stored values remain readable,
-    // but new writes may only use the two supported community tags.
+    // Student community tag. Default is 'Student' (hidden in UI); special tags
+    // are Contributor, Promoter, Ambassador, Maintainer, and Admin.
     roleTag: {
       type: String,
-      enum: ['Regular Student', 'Ambassador'],
-      default: 'Regular Student',
+      enum: ['Student', 'Contributor', 'Promoter', 'Ambassador', 'Maintainer', 'Admin'],
+      default: 'Student',
     },
     displayOrder: {
       type: Number,
@@ -381,15 +381,22 @@ userSchema.index({
   'skills.name': 'text',
 });
 
-// Production data may still contain obsolete community tags. Normalize them on
-// document saves so the narrowed enum cannot break unrelated profile updates.
+// Normalize legacy/case-variant community tags on document saves.
 userSchema.pre('validate', function normalizeLegacyRoleTag(next) {
-  const supportedTags = ['Regular Student', 'Ambassador'];
+  const canonicalTags = {
+    student: 'Student',
+    contributor: 'Contributor',
+    promoter: 'Promoter',
+    ambassador: 'Ambassador',
+    maintainer: 'Maintainer',
+    admin: 'Admin',
+  };
 
   if (this.role !== 'student') {
     if (this.roleTag) this.roleTag = null;
-  } else if (this.roleTag && !supportedTags.includes(this.roleTag)) {
-    this.roleTag = 'Regular Student';
+  } else if (this.roleTag) {
+    const key = String(this.roleTag).trim().toLowerCase();
+    this.roleTag = canonicalTags[key] || 'Student';
   }
 
   next();

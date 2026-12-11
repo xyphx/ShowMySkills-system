@@ -678,8 +678,8 @@ export default function StudentPeoplePage({
 
             {/* Modal Body */}
             <div className="py-6 space-y-6">
-              {/* Student Community Tag */}
-              {selectedCandidate.tag && (
+              {/* Student Community Tag (hidden for default Student) */}
+              {selectedCandidate.tag && resolveStudentRoleTag(selectedCandidate.tag) !== "Student" && (
                 <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <StudentRoleTag tag={selectedCandidate.tag} size="md" />
