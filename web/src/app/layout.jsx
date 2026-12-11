@@ -24,6 +24,7 @@ export const viewport = {
 
 import { SidebarProvider } from "@/context/SidebarContext";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
+import PageMotion from "@/components/PageMotion";
 
 export default function RootLayout({ children }) {
   return (
@@ -37,7 +38,7 @@ export default function RootLayout({ children }) {
       <body className="antialiased text-[#000000] bg-[#F7F9F9] selection:bg-[#4B9C93]/20 selection:text-[#4B9C93]">
         <ServiceWorkerRegister />
         <SidebarProvider>
-          {children}
+          <PageMotion>{children}</PageMotion>
         </SidebarProvider>
       </body>
     </html>
