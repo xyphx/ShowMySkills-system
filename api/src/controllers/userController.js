@@ -1,4 +1,4 @@
-import { sanitizeDirectoryUser, userService } from '../services/userService.js';
+import { DIRECTORY_PROFILE_FIELDS, sanitizeDirectoryUser, userService } from '../services/userService.js';
 import User from '../models/User.js';
 import VerificationRequest from '../models/VerificationRequest.js';
 
@@ -82,8 +82,18 @@ export const userController = {
   getUserById: async (req, res, next) => {
     try {
       const { id } = req.params;
-      const user = await userService.getUserById(id);
-      res.json({ success: true, data: user });
+      const user = /^[a-f\d]{24}$/i.test(id) && await User.findOne({
+        _id: id,
+        'privacyPreferences.publicProfile': { $ne: false },
+      }).select(`${DIRECTORY_PROFILE_FIELDS} privacyPreferences.showScoresToRecruiters`).lean();
+      if (!user) return res.status(404).json({ success: false, message: 'Public profile not found.' });
+      const profile = sanitizeDirectoryUser(user);
+      if (user.privacyPreferences?.showScoresToRecruiters === false) {
+        delete profile.reputationScore;
+        delete profile.topPercentile;
+        delete profile.metrics;
+      }
+      return res.json({ success: true, data: profile });
     } catch (error) {
       next(error);
     }
