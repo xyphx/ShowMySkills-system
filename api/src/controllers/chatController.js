@@ -140,7 +140,7 @@ export const chatController = {
 
       res.status(201).json({
         success: true,
-        data: { message, conversationId: conv._id },
+        data: message,
       });
     } catch (error) {
       next(error);
