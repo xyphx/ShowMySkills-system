@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Internship from '../models/Internship.js';
 import Application from '../models/Application.js';
@@ -6,6 +7,8 @@ import { AdminApplication } from '../models/AdminApplication.js';
 import SupportTicket from '../models/SupportTicket.js';
 import Notification from '../models/Notification.js';
 import { storageService } from '../services/storageService.js';
+import { emailService } from '../services/emailService.js';
+import { classifyRoleChange } from '../emails/roleNormalization.js';
 
 export const adminController = {
   // Platform overview summary statistics
@@ -107,9 +110,9 @@ export const adminController = {
       // 2. Student community tag filter
       if (roleTag && String(roleTag).toLowerCase() !== 'all') {
         const normalizedTag = String(roleTag).trim().toLowerCase();
-        if (normalizedTag === 'student' || normalizedTag === 'regular student' || normalizedTag === 'regular') {
+        if (normalizedTag === 'student') {
           filter.roleTag = {
-            $in: ['Student', 'Regular Student', 'Regular', null],
+            $in: ['Student', null],
           };
         } else if (normalizedTag === 'contributor') {
           filter.roleTag = 'Contributor';
@@ -224,8 +227,6 @@ export const adminController = {
 
       const canonicalTags = {
         student: 'Student',
-        'regular student': 'Student',
-        regular: 'Student',
         contributor: 'Contributor',
         promoter: 'Promoter',
         ambassador: 'Ambassador',
@@ -243,6 +244,14 @@ export const adminController = {
         });
       }
 
+      let previousRoleTag = null;
+      if (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById) {
+        const existingStudent = await User.findById(id).select('role roleTag');
+        if (existingStudent) {
+          previousRoleTag = existingStudent.roleTag;
+        }
+      }
+
       const user = await User.findOneAndUpdate(
         { _id: id, role: 'student' },
         { $set: { roleTag: normalizedTag } },
@@ -258,6 +267,24 @@ export const adminController = {
           });
         }
         return res.status(404).json({ success: false, message: 'Student not found' });
+      }
+
+      const roleChange = classifyRoleChange(previousRoleTag, normalizedTag);
+      if (roleChange.changed && user.email) {
+        if (roleChange.eventType === 'assigned') {
+          await emailService.sendRoleAssigned({
+            to: user.email,
+            name: user.name,
+            assignedRole: roleChange.newRole,
+          });
+        } else {
+          await emailService.sendRoleChanged({
+            to: user.email,
+            name: user.name,
+            previousRole: roleChange.previousRole,
+            newRole: roleChange.newRole,
+          });
+        }
       }
 
       res.json({
@@ -373,6 +400,17 @@ export const adminController = {
         });
       }
 
+      let previousStatus = null;
+      if (
+        mongoose.connection.readyState === 1 ||
+        VerificationRequest.findById !== mongoose.Model.findById
+      ) {
+        const existingReq = await VerificationRequest.findById(id).select('status');
+        if (existingReq) {
+          previousStatus = existingReq.status;
+        }
+      }
+
       const request = await VerificationRequest.findByIdAndUpdate(
         id,
         {
@@ -398,6 +436,37 @@ export const adminController = {
             collegeIdVerifiedAt: new Date(),
           },
         });
+      }
+
+      if (status !== previousStatus && request.user) {
+        let studentDoc = null;
+        if (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById) {
+          try {
+            studentDoc = await User.findById(request.user).select('name email');
+          } catch (lookupErr) {
+            console.warn('Student lookup for verification email skipped:', lookupErr.message);
+          }
+        }
+
+        if (studentDoc?.email) {
+          const idempKey = `student-verification:${request._id || id}:${status}:${previousStatus || 'initial'}`;
+          if (status === 'approved') {
+            await emailService.sendStudentVerificationApproved({
+              to: studentDoc.email,
+              studentName: studentDoc.name,
+              requestId: request._id || id,
+              idempotencyKey: idempKey,
+            });
+          } else if (status === 'rejected') {
+            await emailService.sendStudentVerificationRejected({
+              to: studentDoc.email,
+              studentName: studentDoc.name,
+              rejectionReason: rejectionReason || '',
+              requestId: request._id || id,
+              idempotencyKey: idempKey,
+            });
+          }
+        }
       }
 
       res.json({
