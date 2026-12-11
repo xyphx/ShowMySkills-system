@@ -27,7 +27,7 @@ import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import CompanyLogo from "@/components/CompanyLogo";
 import InternshipCard from "@/features/internships/InternshipCard";
-import { tokenStorage } from "@/services/apiClient";
+import { apiRequest, getApiBaseUrl, tokenStorage } from "@/services/apiClient";
 import { createPageRequestRegistry } from "@/features/internships/feedUtils.mjs";
 import {
   formatStipend,
@@ -44,9 +44,6 @@ import {
   removeSavedAndRejectInternship,
 } from "@/lib/internshipDeck";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
-
 // Persist an internship action through the authenticated backend API.
 async function saveInternshipAction(internshipId, action) {
   const token = tokenStorage.getAccessToken();
@@ -55,24 +52,7 @@ async function saveInternshipAction(internshipId, action) {
     throw new Error("Please log in before saving internship actions.");
   }
 
-  const response = await fetch(
-    `${API_URL}/internship-actions/${internshipId}/action`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action }),
-    }
-  );
-
-  const result = await response.json();
-
-  if (!response.ok || !result.success) {
-    throw new Error(result.message || "Unable to save internship action.");
-  }
-
+  const result = await apiRequest(`/internship-actions/${encodeURIComponent(internshipId)}/action`, "POST", { action });
   return result.data;
 }
 
@@ -133,13 +113,7 @@ export default function InternshipsPage() {
 
     try {
       setLoadingActions(true);
-      const response = await fetch(`${API_URL}/internship-actions/my-actions`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (!response.ok) return;
-
-      const result = await response.json();
+      const result = await apiRequest("/internship-actions/my-actions");
       if (result.success && Array.isArray(result.data)) {
         setMyActions(result.data);
       }
@@ -160,7 +134,8 @@ export default function InternshipsPage() {
       setButtonSwipeDirection(null);
 
       const token = tokenStorage.getAccessToken();
-      const statusSets = await fetchUserStatusSets(API_URL, token);
+      const apiUrl = getApiBaseUrl();
+      const statusSets = await fetchUserStatusSets(apiUrl, token);
 
       const activeSearch = (filterValues.search !== undefined ? filterValues.search : searchQuery).trim();
 
@@ -171,7 +146,7 @@ export default function InternshipsPage() {
         search: activeSearch,
       });
 
-      const url = `${API_URL}/internships${
+      const url = `${apiUrl}/internships${
         queryString ? `?${queryString}` : ""
       }`;
 
@@ -264,7 +239,8 @@ export default function InternshipsPage() {
       setLoadMoreError(false);
       const nextPage = pagination.page + 1;
       const token = tokenStorage.getAccessToken();
-      const statusSets = await fetchUserStatusSets(API_URL, token);
+      const apiUrl = getApiBaseUrl();
+      const statusSets = await fetchUserStatusSets(apiUrl, token);
 
       const queryString = buildInternshipQueryParams({
         page: nextPage,
@@ -273,7 +249,7 @@ export default function InternshipsPage() {
         search: searchQuery,
       });
 
-      const url = `${API_URL}/internships${queryString ? `?${queryString}` : ""}`;
+      const url = `${apiUrl}/internships${queryString ? `?${queryString}` : ""}`;
       const response = await fetch(url);
       if (!response.ok) throw new Error("Unable to load the next page.");
 
