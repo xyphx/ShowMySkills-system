@@ -25,7 +25,7 @@ import StudentRoleTag, {
   STUDENT_ROLE_TAGS,
   resolveStudentRoleTag,
 } from "@/components/StudentRoleTag";
-import { peopleService, apiRequest } from "@/services/apiClient";
+import { bookmarkService, peopleService } from "@/services/apiClient";
 
 export default function StudentPeoplePage({
   chatPath = "/student/chats",
@@ -55,6 +55,17 @@ export default function StudentPeoplePage({
     }
     window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    bookmarkService.getMyBookmarks("candidate").then((bookmarks) => {
+      if (!isMounted || !Array.isArray(bookmarks)) return;
+      setStarredIds(new Set(bookmarks.map((bookmark) => String(
+        bookmark.candidate?._id || bookmark.candidate?.id || bookmark.candidate || bookmark.targetId || ""
+      )).filter(Boolean)));
+    });
+    return () => { isMounted = false; };
   }, []);
 
   // Fetch real users from MongoDB via Express API
@@ -100,21 +111,45 @@ export default function StudentPeoplePage({
     setTimeout(() => setToastMessage(""), 3000);
   };
 
-  const toggleStar = (id, name) => {
+  const toggleStar = async (id, name) => {
+    const candidateId = String(id);
+    const wasStarred = starredIds.has(candidateId) || starredIds.has(id);
     setStarredIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
+      if (wasStarred) {
         next.delete(id);
+        next.delete(candidateId);
         showToast(`Removed star from ${name}`);
       } else {
-        next.add(id);
+        next.add(candidateId);
         showToast(`Gave a star to ${name}! ⭐`);
       }
       return next;
     });
 
-    // Fire API call asynchronously
-    apiRequest(`/bookmarks/candidates/${id}`, "POST").catch(() => {});
+    try {
+      const result = await bookmarkService.toggleCandidate(id);
+      setStarredIds((prev) => {
+        const next = new Set(prev);
+        if (result?.saved) next.add(candidateId);
+        else {
+          next.delete(id);
+          next.delete(candidateId);
+        }
+        return next;
+      });
+    } catch {
+      setStarredIds((prev) => {
+        const next = new Set(prev);
+        if (wasStarred) next.add(candidateId);
+        else {
+          next.delete(id);
+          next.delete(candidateId);
+        }
+        return next;
+      });
+      showToast("Could not update this star. Please try again.");
+    }
   };
 
   // Filter candidates based on search & filters
