@@ -264,22 +264,22 @@ export default function SettingsPage() {
       const res = isCompany
         ? await uploadService.uploadCompanyLogo(file)
         : await uploadService.uploadAvatar(file);
-      const url = res?.data?.url || res?.url;
+      const avatarUrl = res?.data?.url || res?.url;
       const fileId = res?.data?.fileId || null;
-      if (url) {
-        setProfile((prev) => ({ ...prev, profileIcon: url }));
+      if (avatarUrl) {
+        setProfileIcon(avatarUrl);
         syncCachedUser(
           isCompany
             ? {
-                profileIcon: url,
+                profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
                 companyProfile: {
-                  logo: url,
+                  logo: avatarUrl,
                   ...(fileId ? { logoFileId: fileId } : {}),
                 },
               }
             : {
-                profileIcon: url,
+                profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
               }
         );
