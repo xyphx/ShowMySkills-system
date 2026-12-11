@@ -48,6 +48,7 @@ export default function CompanyChatsPage() {
       text: message.text || "",
       time: message.time || (message.createdAt ? new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""),
     })));
+    await chatService.markAsRead(conversationId);
   };
 
   useEffect(() => {

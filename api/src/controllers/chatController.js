@@ -30,7 +30,7 @@ export const chatController = {
           (p) => p._id.toString() !== userId
         ) || c.participants[0];
 
-        const unread = c.unreadCounts?.get?.(userId) || 0;
+        const unread = Number(c.unreadCounts?.get?.(userId) || 0);
 
         return {
           id: c._id,
@@ -133,6 +133,9 @@ export const chatController = {
       conv.lastMessage = text;
       conv.lastMessageAt = new Date();
       conv.lastSender = senderId;
+      const recipientKey = String(otherParticipantId);
+      conv.unreadCounts.set(recipientKey, Number(conv.unreadCounts.get(recipientKey) || 0) + 1);
+      conv.unreadCounts.set(String(senderId), 0);
       await conv.save();
 
       res.status(201).json({

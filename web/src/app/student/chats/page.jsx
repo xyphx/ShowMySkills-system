@@ -69,6 +69,7 @@ function ChatsContent() {
       status: message.status || "sent",
     }));
     setConversations((previous) => previous.map((conversation) => conversation.id === String(conversationId) ? { ...conversation, messages, unread: 0 } : conversation));
+    await chatService.markAsRead(conversationId);
   };
 
   // Fetch conversations from API directly

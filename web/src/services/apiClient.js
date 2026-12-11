@@ -633,6 +633,10 @@ export const chatService = {
       conversationId,
     });
   },
+
+  markAsRead: async (conversationId) => {
+    return apiRequest(`/chats/conversations/${conversationId}/read`, "PUT");
+  },
 };
 
 export const launchpadService = {
