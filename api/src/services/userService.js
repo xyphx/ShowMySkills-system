@@ -12,6 +12,7 @@ import {
 } from '../utils/roleSettingsPolicy.js';
 import { storageService } from './storageService.js';
 import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from './twoFactorService.js';
+import { sanitizeProfileUpdate } from '../utils/profileUpdateSanitizer.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -996,26 +997,23 @@ export const userService = {
     return safeUser;
   },
 
-  getUserById: async (userId, { includeSessionCount = false } = {}) => {
+  getUserById: async (userId) => {
     // Resume URL is loaded only to calculate the complete score; omit it from
     // the returned public profile object.
-    const user = await User.findById(userId).select(`${PUBLIC_PROFILE_FIELDS} resumeUrl`);
-    if (!user) {
+    const user = await User.findById(userId).select(`${PUBLIC_PROFILE_FIELDS} resumeUrl privacyPreferences`);
+    if (!user || user.privacyPreferences?.publicProfile === false) {
       const error = new Error('User not found');
       error.statusCode = 404;
       throw error;
     }
     await synchronizeCompletion(user);
-    if (includeSessionCount) {
-      const full = await User.findById(userId).select('-password -emailVerificationOtp -emailVerificationOtpExpires -passwordResetOtp -passwordResetOtpExpires');
-      return sanitizeUserForClient(full, { includeSessionCount: true });
+    const profile = sanitizePublicProfile(user);
+    if (user.privacyPreferences?.showScoresToRecruiters === false) {
+      delete profile.reputationScore;
+      delete profile.topPercentile;
+      delete profile.metrics;
     }
-
-    await user.save({ validateModifiedOnly: true });
-
-    return {
-      activeSessionCount: user.refreshTokens.length,
-    };
+    return profile;
   },
 
   updateProfile: async (userId, data, options = {}) => {
