@@ -474,7 +474,7 @@ export default function StudentApplicationsPage() {
                         </Link>
                         {app.internshipId ? (
                           <Link
-                            href={`/internships/${app.internshipId}`}
+                            href={`/internships/details?id=${encodeURIComponent(app.internshipId)}`}
                             className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                           >
                             View Posting
