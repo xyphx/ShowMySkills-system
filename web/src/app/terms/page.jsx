@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ShieldCheck, ArrowLeft, FileText, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, FileText, CheckCircle2 } from "lucide-react";
 
 export default function TermsOfServicePage() {
   return (
@@ -13,9 +13,11 @@ export default function TermsOfServicePage() {
             href="/"
             className="flex items-center gap-2.5 text-slate-900 font-extrabold text-lg group"
           >
-            <div className="w-8 h-8 rounded-lg bg-[#4B9C93] flex items-center justify-center text-white">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="ShowMySkills Logo"
+              className="w-8 h-8 object-contain"
+            />
             <span>
               ShowMy<span className="text-[#4B9C93]">Skills</span>
             </span>
@@ -34,9 +36,6 @@ export default function TermsOfServicePage() {
       <main className="max-w-4xl mx-auto px-4 sm:px-6 py-12 space-y-10">
         {/* Title */}
         <div className="space-y-3">
-          <span className="px-3 py-1 bg-teal-50 text-[#2b8a78] text-xs font-bold rounded-full border border-teal-200">
-            Legal & Governance
-          </span>
           <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
             Terms of Service
           </h1>
@@ -114,7 +113,7 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="pt-4 border-t border-slate-200 text-xs text-slate-500">
-            For questions or legal inquiries regarding these terms, please contact <a href="mailto:legal@showmyskills.com" className="text-[#4B9C93] underline font-semibold">legal@showmyskills.com</a>.
+            For questions or legal inquiries regarding these terms, please contact <a href="mailto:info@xyphx.com" className="text-[#4B9C93] underline font-semibold">info@xyphx.com</a>.
           </section>
         </div>
       </main>
