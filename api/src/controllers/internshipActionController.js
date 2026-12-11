@@ -1,6 +1,15 @@
 import mongoose from 'mongoose';
 import Internship from '../models/Internship.js';
 import InternshipAction from '../models/InternshipAction.js';
+import User from '../models/User.js';
+import {
+  PENDING_DISCOVERY_ACTION_LIMIT,
+  buildVerificationReminderMessage,
+  evaluateStudentEligibility,
+} from '../utils/studentVerificationPolicy.js';
+
+const STUDENT_ELIGIBILITY_SELECT =
+  'role graduationYear graduationYearVerified collegeIdVerified studentVerificationStatus pendingVerificationActionCount collegeIdDocument collegeIdDocumentFileId';
 
 export const updateInternshipAction = async (req, res, next) => {
   try {
@@ -23,10 +32,24 @@ export const updateInternshipAction = async (req, res, next) => {
       });
     }
 
-    const internship = await Internship.findOne({
-      _id: id,
-      status: 'active',
-    });
+    const [internship, student, decisionCount] = await Promise.all([
+      Internship.findOne({
+        _id: id,
+        status: 'active',
+      }),
+      User.findById(req.user.id).select(STUDENT_ELIGIBILITY_SELECT),
+      InternshipAction.countDocuments({
+        user: req.user.id,
+        decision: { $in: ['accepted', 'rejected'] },
+      }),
+    ]);
+
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student account not found',
+      });
+    }
 
     if (!internship) {
       return res.status(404).json({
@@ -35,7 +58,92 @@ export const updateInternshipAction = async (req, res, next) => {
       });
     }
 
-    const update = normalizedAction === 'accepted' || normalizedAction === 'rejected'
+    const eligibility = evaluateStudentEligibility(student, {
+      pendingActionCount: decisionCount,
+    });
+
+    if (eligibility.graduationExpired) {
+      return res.status(403).json({
+        success: false,
+        code: 'GRADUATION_EXPIRED',
+        message: eligibility.blockMessage,
+        data: { eligibility },
+      });
+    }
+
+    const isDecisionAction = normalizedAction === 'accepted' || normalizedAction === 'rejected';
+    const isSaveAction = normalizedAction === 'saved';
+
+    if (isSaveAction && !eligibility.canSaveInternships) {
+      return res.status(403).json({
+        success: false,
+        code: 'VERIFICATION_REQUIRED',
+        message: eligibility.blockMessage,
+        data: { eligibility },
+      });
+    }
+
+    let nextEligibility = eligibility;
+
+    if (isDecisionAction && !eligibility.isVerified) {
+      if (eligibility.verificationStatus !== 'pending') {
+        return res.status(403).json({
+          success: false,
+          code: 'VERIFICATION_REQUIRED',
+          message: eligibility.blockMessage,
+          data: { eligibility },
+        });
+      }
+
+      if (decisionCount >= PENDING_DISCOVERY_ACTION_LIMIT || !eligibility.canSwipeDiscover) {
+        const maxedEligibility = evaluateStudentEligibility(student, {
+          pendingActionCount: Math.max(decisionCount, PENDING_DISCOVERY_ACTION_LIMIT),
+        });
+        return res.status(403).json({
+          success: false,
+          code: 'PENDING_ACTION_LIMIT_REACHED',
+          message: buildVerificationReminderMessage('PENDING_ACTION_LIMIT_REACHED', 'pending'),
+          data: { eligibility: maxedEligibility },
+        });
+      }
+
+      // Sync historical decision floor if needed, then claim 1 action slot atomically
+      if (decisionCount > Number(student.pendingVerificationActionCount || 0)) {
+        await User.findByIdAndUpdate(req.user.id, {
+          $max: { pendingVerificationActionCount: decisionCount },
+        });
+      }
+
+      const claimedUser = await User.findOneAndUpdate(
+        {
+          _id: req.user.id,
+          pendingVerificationActionCount: { $lt: PENDING_DISCOVERY_ACTION_LIMIT },
+        },
+        { $inc: { pendingVerificationActionCount: 1 } },
+        { new: true }
+      ).select(STUDENT_ELIGIBILITY_SELECT);
+
+      if (!claimedUser) {
+        const maxedEligibility = evaluateStudentEligibility(student, {
+          pendingActionCount: PENDING_DISCOVERY_ACTION_LIMIT,
+        });
+        return res.status(403).json({
+          success: false,
+          code: 'PENDING_ACTION_LIMIT_REACHED',
+          message: buildVerificationReminderMessage('PENDING_ACTION_LIMIT_REACHED', 'pending'),
+          data: { eligibility: maxedEligibility },
+        });
+      }
+
+      nextEligibility = evaluateStudentEligibility(claimedUser, {
+        pendingActionCount: Math.max(
+          decisionCount + 1,
+          Number(claimedUser.pendingVerificationActionCount || 0)
+        ),
+      });
+    }
+
+    const update = isDecisionAction
       ? { decision: normalizedAction }
       : { saved: normalizedAction === 'saved' };
 
@@ -57,22 +165,38 @@ export const updateInternshipAction = async (req, res, next) => {
       success: true,
       message: 'Internship action updated',
       data: result,
+      eligibility: nextEligibility,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
 export const getMyInternshipActions = async (req, res, next) => {
   try {
-    const actions = await InternshipAction.find({
-      user: req.user.id,
-    })
-      .populate('internship')
-      .sort({ updatedAt: -1 });
+    const [actions, student] = await Promise.all([
+      InternshipAction.find({
+        user: req.user.id,
+      })
+        .populate('internship')
+        .sort({ updatedAt: -1 }),
+      User.findById(req.user.id).select(STUDENT_ELIGIBILITY_SELECT),
+    ]);
 
-    return res.json({ success: true, data: actions });
+    const decisionCount = actions.filter(
+      (entry) => entry?.decision === 'accepted' || entry?.decision === 'rejected'
+    ).length;
+
+    const eligibility = student
+      ? evaluateStudentEligibility(student, { pendingActionCount: decisionCount })
+      : null;
+
+    return res.json({
+      success: true,
+      data: actions,
+      eligibility,
+    });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };

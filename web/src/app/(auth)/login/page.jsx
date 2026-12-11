@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
-import { getUserDashboardPath } from "@/hooks/useAuth";
+import { getUserDashboardPath, getUserRole } from "@/hooks/useAuth";
+import { markLoginVerificationReminderPending } from "@/features/verification/verificationUtils.mjs";
 
 const roleConfigs = {
   student: {
@@ -103,6 +104,11 @@ function LoginFormContent() {
         submittingRef.current = false;
         setLoading(false);
         return;
+      }
+      if (getUserRole(res?.data) === "student" && !res?.data?.collegeIdVerified) {
+        markLoginVerificationReminderPending(
+          typeof sessionStorage !== "undefined" ? sessionStorage : null
+        );
       }
       const targetRoute = getUserDashboardPath(res?.data) || config.dashboardRoute;
       router.push(targetRoute);

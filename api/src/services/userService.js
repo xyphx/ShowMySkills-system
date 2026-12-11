@@ -5,12 +5,14 @@ import { emailService } from './emailService.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
+import VerificationRequest from '../models/VerificationRequest.js';
 import { OtpVerification } from '../models/OtpVerification.js';
 import {
   validateRoleSettingsPayload,
   sanitizeUserForClient,
 } from '../utils/roleSettingsPolicy.js';
 import { storageService } from './storageService.js';
+import { validateUploadedFile } from './uploadService.js';
 import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from './twoFactorService.js';
 import { sanitizeProfileUpdate } from '../utils/profileUpdateSanitizer.js';
 
@@ -26,7 +28,9 @@ const SAFE_USER_SELECT = '-password -emailVerificationOtp -emailVerificationOtpE
 // fields are never exposed by these APIs by default.
 const AUTHENTICATED_PROFILE_FIELDS = [
   'name email phone role roleTag displayOrder headline bio dob location profileIcon',
-  'college course branch graduationYear experienceLevel',
+  'college course branch graduationYear graduationYearVerified graduationYearVerifiedAt experienceLevel',
+  'collegeId collegeIdVerified collegeIdVerifiedAt studentVerificationStatus pendingVerificationActionCount',
+  'collegeIdDocument collegeIdDocumentFileId',
   'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
   'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
   'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',
@@ -501,13 +505,7 @@ export const userService = {
 
     const tokens = await generateTokenPair(user);
 
-    const userObj = user.toObject();
-    delete userObj.password;
-    delete userObj.refreshTokens;
-    delete userObj.emailVerificationOtp;
-    delete userObj.emailVerificationOtpExpires;
-    delete userObj.passwordResetOtp;
-    delete userObj.passwordResetOtpExpires;
+    const userObj = sanitizeUserForClient(user);
     delete userObj.twoFactorConfirmedAt;
 
     return {
@@ -604,6 +602,7 @@ export const userService = {
       graduationYear = null,
       collegeId = '',
       collegeIdDocument = null,
+      collegeIdFile = null,
       companyName = '',
       website = '',
       collegeName = '',
@@ -620,6 +619,25 @@ export const userService = {
       const error = new Error('Email is already registered');
       error.statusCode = 409;
       throw error;
+    }
+
+    let uploadedIdDoc = null;
+    const newUserId = new mongoose.Types.ObjectId();
+    if (collegeIdFile && collegeIdFile.buffer) {
+      const fileCheck = validateUploadedFile(collegeIdFile, 'studentIdDocument', {
+        requireExtension: true,
+      });
+      if (!fileCheck.valid) {
+        const err = new Error(fileCheck.message);
+        err.statusCode = fileCheck.statusCode || 400;
+        throw err;
+      }
+      uploadedIdDoc = await storageService.uploadFile({
+        buffer: collegeIdFile.buffer,
+        originalName: collegeIdFile.originalname || `student-id-${Date.now()}`,
+        mimeType: collegeIdFile.mimetype,
+        userId: newUserId.toString(),
+      });
     }
 
     let isEmailPreVerified = false;
@@ -641,8 +659,11 @@ export const userService = {
     const hashedPassword = await bcrypt.hash(password, 10);
     const otp = generateOtp();
     const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    const parsedGradYear = graduationYear ? Number(graduationYear) : null;
+    const hasInitialIdProof = Boolean(uploadedIdDoc?.fileId || collegeIdDocument);
 
     const userPayload = {
+      _id: newUserId,
       name: name || companyName || collegeName || 'New User',
       email: normalizedEmail,
       phone: phone || '',
@@ -650,9 +671,11 @@ export const userService = {
       role,
       roleTag: role === 'student' ? 'Regular Student' : null,
       college: college || collegeName || '',
-      graduationYear: graduationYear ? Number(graduationYear) : null,
+      graduationYear: parsedGradYear,
       collegeId,
-      collegeIdDocument,
+      collegeIdDocument: uploadedIdDoc ? null : collegeIdDocument,
+      collegeIdDocumentFileId: uploadedIdDoc?.fileId || null,
+      studentVerificationStatus: role === 'student' && hasInitialIdProof ? 'pending' : 'not_submitted',
       emailVerified: isEmailPreVerified,
       emailVerificationOtp: isEmailPreVerified ? null : otp,
       emailVerificationOtpExpires: isEmailPreVerified ? null : otpExpiresAt,
@@ -672,7 +695,50 @@ export const userService = {
 
     userPayload.completionPercentage = calculateProfileCompletion(userPayload);
 
-    const user = await User.create(userPayload);
+    let user;
+    try {
+      user = await User.create(userPayload);
+      if (role === 'student' && hasInitialIdProof) {
+        await VerificationRequest.create({
+          user: user._id,
+          role: 'student',
+          type: 'College ID Document',
+          institution: user.college || '',
+          department: user.branch || '',
+          studentSuppliedGraduationYear: parsedGradYear,
+          graduationYear: parsedGradYear,
+          docName: uploadedIdDoc?.originalName || collegeIdFile?.originalname || 'College_ID_Document',
+          docMimeType: uploadedIdDoc?.mimeType || collegeIdFile?.mimetype || '',
+          docSizeBytes: uploadedIdDoc?.sizeBytes || collegeIdFile?.size || 0,
+          docUrl: '',
+          docFileId: uploadedIdDoc?.fileId || '',
+          storageProvider: uploadedIdDoc?.fileId ? 'centralized' : 'legacy',
+          notes: 'Submitted during student registration.',
+          status: 'pending',
+          auditHistory: [
+            {
+              action: 'submitted',
+              actor: user._id,
+              actorRole: 'student',
+              previousStatus: 'not_submitted',
+              nextStatus: 'pending',
+              graduationYear: parsedGradYear,
+              note: 'Submitted during student registration.',
+              timestamp: new Date(),
+            },
+          ],
+        });
+      }
+    } catch (err) {
+      if (uploadedIdDoc?.fileId) {
+        await storageService.compensateFailedDbUpdate({
+          fileId: uploadedIdDoc.fileId,
+          userId: newUserId.toString(),
+          context: 'student_signup_id_upload',
+        });
+      }
+      throw err;
+    }
 
     if (!isEmailPreVerified) {
       try {
@@ -682,10 +748,7 @@ export const userService = {
       }
     }
 
-    const userResponse = user.toObject();
-    delete userResponse.password;
-    delete userResponse.emailVerificationOtp;
-    delete userResponse.emailVerificationOtpExpires;
+    const userResponse = sanitizeUserForClient(user);
 
     if (isEmailPreVerified) {
       const tokens = await generateTokenPair(user);
@@ -1045,7 +1108,6 @@ export const userService = {
       'achievements',
       'resumeUrl',
       'resumeFileId',
-      'collegeIdDocument',
       'portfolioUrl',
       'githubUrl',
       'linkedinUrl',
@@ -1170,7 +1232,9 @@ export const userService = {
       updateData.graduationYear = Number(safeData.gradYear);
     }
 
-    const currentProfile = await User.findById(userId).select(`${AUTHENTICATED_PROFILE_FIELDS} isVerified`);
+    const currentProfile = await User.findById(userId).select(
+      `${AUTHENTICATED_PROFILE_FIELDS} isVerified`
+    );
     if (!currentProfile) {
       const error = new Error('User not found');
       error.statusCode = 404;
@@ -1179,6 +1243,17 @@ export const userService = {
     const currentProfileData = typeof currentProfile.toObject === 'function'
       ? currentProfile.toObject()
       : currentProfile;
+    if (
+      currentProfileData.role === 'student' &&
+      (currentProfileData.graduationYearVerified === true || currentProfileData.collegeIdVerified === true) &&
+      (safeData.graduationYear !== undefined || safeData.gradYear !== undefined)
+    ) {
+      const error = new Error(
+        'Forbidden: verified graduation year cannot be modified after administrator confirmation'
+      );
+      error.statusCode = 403;
+      throw error;
+    }
     if (currentProfileData.role === 'college' && currentProfileData.isVerified) {
       const savedInstitution = String(
         currentProfileData.collegeProfile?.collegeName || currentProfileData.college || ''
@@ -1222,7 +1297,7 @@ export const userService = {
       }
     }
 
-    return updatedUser;
+    return sanitizeUserForClient(updatedUser);
   },
 
   updateResume: async (userId, resumeUrl) => {
@@ -1269,7 +1344,7 @@ export const userService = {
       AUTHENTICATED_PROFILE_FIELDS
     );
 
-    return updatedUser;
+    return sanitizeUserForClient(updatedUser);
   },
 
   searchUsers: async ({ search = '', role = 'student', roleTag, college, skill, page = 1, limit = 20 }) => {

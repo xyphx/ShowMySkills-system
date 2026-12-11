@@ -23,6 +23,7 @@ import {
   BadgeCheck,
   LogIn,
   ArrowRight,
+  ShieldCheck,
 } from "lucide-react";
 
 import DashboardSidebar from "@/components/DashboardSidebar";
@@ -34,6 +35,7 @@ import {
   createPageRequestRegistry,
   getGuestLoginBannerContent,
   resolveGuestActionAttempt,
+  resolveStudentActionGate,
 } from "@/features/internships/feedUtils.mjs";
 import {
   formatStipend,
@@ -59,7 +61,7 @@ async function saveInternshipAction(internshipId, action) {
   }
 
   const result = await apiRequest(`/internship-actions/${encodeURIComponent(internshipId)}/action`, "POST", { action });
-  return result.data;
+  return result;
 }
 
 const EMPTY_FILTERS = {
@@ -94,6 +96,8 @@ export default function InternshipsPage() {
   const [buttonSwipeDirection, setButtonSwipeDirection] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [guestLoginBanner, setGuestLoginBanner] = useState(null);
+  const [studentEligibility, setStudentEligibility] = useState(null);
+  const [studentAccessBanner, setStudentAccessBanner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState("");
 
@@ -115,6 +119,7 @@ export default function InternshipsPage() {
     const token = tokenStorage.getAccessToken();
     if (!token) {
       setMyActions([]);
+      setStudentEligibility(null);
       return;
     }
 
@@ -123,6 +128,20 @@ export default function InternshipsPage() {
       const result = await apiRequest("/internship-actions/my-actions");
       if (result.success && Array.isArray(result.data)) {
         setMyActions(result.data);
+      }
+      if (result.eligibility) {
+        setStudentEligibility(result.eligibility);
+        const gate = resolveStudentActionGate({
+          eligibility: result.eligibility,
+          action: "accepted",
+        });
+        if (
+          gate.blocked &&
+          (gate.banner?.code === "PENDING_ACTION_LIMIT_REACHED" ||
+            gate.banner?.code === "GRADUATION_EXPIRED")
+        ) {
+          setStudentAccessBanner(gate.banner);
+        }
       }
     } catch (error) {
       console.error("Failed to load user actions:", error);
@@ -375,6 +394,71 @@ export default function InternshipsPage() {
     return result.blocked;
   };
 
+  const guardStudentEligibilityAction = (action) => {
+    if (!studentEligibility) return false;
+    const gate = resolveStudentActionGate({
+      eligibility: studentEligibility,
+      action,
+    });
+    if (gate.blocked && gate.banner) {
+      setToastMessage("");
+      setStudentAccessBanner(gate.banner);
+      return true;
+    }
+    return false;
+  };
+
+  const applyPostActionEligibility = (actionRes) => {
+    const nextEligibility = actionRes?.eligibility;
+    if (!nextEligibility) return;
+    setStudentEligibility(nextEligibility);
+    if (nextEligibility.verificationStatus === "pending" && !nextEligibility.canSwipeDiscover) {
+      const gate = resolveStudentActionGate({
+        eligibility: nextEligibility,
+        action: "accepted",
+      });
+      if (gate.banner) setStudentAccessBanner(gate.banner);
+    }
+  };
+
+  const handleStudentEligibilityError = (error, action) => {
+    if (error?.status === 401) {
+      setToastMessage("");
+      setGuestLoginBanner(getGuestLoginBannerContent(action));
+      return true;
+    }
+    if (error?.status === 403 && error?.data?.code) {
+      const serverEligibility = error.data?.data?.eligibility || studentEligibility;
+      if (serverEligibility) setStudentEligibility(serverEligibility);
+      const gate = resolveStudentActionGate({
+        eligibility: serverEligibility || {
+          role: "student",
+          blockCode: error.data.code,
+          discoveryBlockCode: error.data.code,
+          graduationExpired: error.data.code === "GRADUATION_EXPIRED",
+          verificationStatus:
+            error.data.code === "PENDING_ACTION_LIMIT_REACHED" ? "pending" : "not_submitted",
+          canSaveInternships: false,
+          canSwipeDiscover: false,
+          blockMessage: error.message,
+        },
+        action,
+      });
+      setToastMessage("");
+      setStudentAccessBanner(
+        gate.banner || {
+          code: error.data.code,
+          title: "Verification required",
+          message: error.message,
+          ctaLabel: error.data.code === "GRADUATION_EXPIRED" ? "Contact Support" : "Verify Profile",
+          href: error.data.code === "GRADUATION_EXPIRED" ? "/help" : "/verification",
+        }
+      );
+      return true;
+    }
+    return false;
+  };
+
   // Persist card swipes before removing cards from the current deck.
   const handleCardSwipe = async (direction) => {
     if (buttonSwipeDirection || rejectConfirmCard || isRejectingSaved) return;
@@ -391,6 +475,7 @@ export default function InternshipsPage() {
     if (!action) return;
 
     if (guardGuestAction(action)) return;
+    if (guardStudentEligibilityAction(action)) return;
 
     // If student chooses Reject/Skip on an internship that is currently saved, show confirmation dialog
     if (action === "rejected" && activeCard.isSaved) {
@@ -402,7 +487,8 @@ export default function InternshipsPage() {
       if (action === "accepted" && activeCard.isApplied) {
         showToast(`Already applied to ${activeCard.roleTitle}`);
       } else {
-        await saveInternshipAction(activeCard.id, action);
+        const actionRes = await saveInternshipAction(activeCard.id, action);
+        applyPostActionEligibility(actionRes);
         const messages = {
           right: `Interested in ${activeCard.roleTitle}`,
           left: `Skipped ${activeCard.roleTitle}`,
@@ -417,11 +503,7 @@ export default function InternshipsPage() {
       });
       fetchMyActions();
     } catch (error) {
-      if (error?.status === 401) {
-        setToastMessage("");
-        setGuestLoginBanner(getGuestLoginBannerContent(action));
-        return;
-      }
+      if (handleStudentEligibilityError(error, action)) return;
       showToast(error.message || "Unable to save internship action.");
     }
   };
@@ -449,6 +531,7 @@ export default function InternshipsPage() {
     if (!action) return;
 
     if (guardGuestAction(action)) return;
+    if (guardStudentEligibilityAction(action)) return;
 
     // If student chooses Reject/Skip on an internship that is currently saved, show confirmation dialog
     if (action === "rejected" && activeCard.isSaved) {
@@ -462,7 +545,8 @@ export default function InternshipsPage() {
       if (action === "accepted" && activeCard.isApplied) {
         showToast(`Already applied to ${activeCard.roleTitle}`);
       } else {
-        await saveInternshipAction(activeCard.id, action);
+        const actionRes = await saveInternshipAction(activeCard.id, action);
+        applyPostActionEligibility(actionRes);
         const messages = {
           right: `Interested in ${activeCard.roleTitle}`,
           left: `Skipped ${activeCard.roleTitle}`,
@@ -477,11 +561,7 @@ export default function InternshipsPage() {
       });
       fetchMyActions();
     } catch (error) {
-      if (error?.status === 401) {
-        setToastMessage("");
-        setGuestLoginBanner(getGuestLoginBannerContent(action));
-        return;
-      }
+      if (handleStudentEligibilityError(error, action)) return;
       showToast(error.message || "Unable to save internship action.");
     } finally {
       setButtonSwipeDirection(null);
@@ -496,6 +576,7 @@ export default function InternshipsPage() {
   const handleConfirmRemoveFromSavedAndReject = async () => {
     if (!rejectConfirmCard || isRejectingSaved) return;
     if (guardGuestAction("rejected")) return;
+    if (guardStudentEligibilityAction("rejected")) return;
     setIsRejectingSaved(true);
 
     try {
@@ -516,11 +597,7 @@ export default function InternshipsPage() {
       fetchMyActions();
       setRejectConfirmCard(null);
     } catch (error) {
-      if (error?.status === 401) {
-        setToastMessage("");
-        setGuestLoginBanner(getGuestLoginBannerContent("rejected"));
-        return;
-      }
+      if (handleStudentEligibilityError(error, "rejected")) return;
       showToast(error.message || "Unable to reject saved internship.");
     } finally {
       setIsRejectingSaved(false);
@@ -536,11 +613,7 @@ export default function InternshipsPage() {
       await fetchMyActions();
       await fetchInternships(filters, false);
     } catch (error) {
-      if (error?.status === 401) {
-        setToastMessage("");
-        setGuestLoginBanner(getGuestLoginBannerContent("unsaved"));
-        return;
-      }
+      if (handleStudentEligibilityError(error, "unsaved")) return;
       showToast(error.message || "Unable to unsave internship.");
     }
   };
@@ -658,6 +731,55 @@ export default function InternshipsPage() {
                         setGuestLoginBanner(null);
                       }}
                       className="shrink-0 rounded-full p-1.5 text-[#CCFBF1] hover:bg-white/15 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+              {studentAccessBanner && (
+                <motion.div
+                  id="student-verification-banner"
+                  data-testid="student-verification-banner"
+                  role="alert"
+                  aria-live="polite"
+                  initial={{ opacity: 0, y: -12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  className={`mb-3 w-full rounded-2xl border-2 shadow-lg ${
+                    studentAccessBanner.code === "GRADUATION_EXPIRED"
+                      ? "border-amber-400 bg-amber-900 text-white"
+                      : "border-[#4B9C93] bg-[#0F4C45] text-white"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-3.5">
+                    <Link
+                      href={studentAccessBanner.href || "/verification"}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-xl"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#99F6E4]">
+                          <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+                            {studentAccessBanner.title}
+                          </p>
+                          <p className="text-[11px] sm:text-xs text-white/85 mt-0.5 leading-snug">
+                            {studentAccessBanner.message}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-full bg-white px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-bold text-[#0F4C45] shadow-xs">
+                        {studentAccessBanner.ctaLabel || "Verify Profile"}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                    </Link>
+                    <button
+                      type="button"
+                      aria-label="Dismiss verification notice"
+                      onClick={() => setStudentAccessBanner(null)}
+                      className="shrink-0 rounded-full p-1.5 text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer"
                     >
                       <X className="h-4 w-4" />
                     </button>

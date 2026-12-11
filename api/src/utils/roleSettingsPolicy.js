@@ -3,6 +3,11 @@
  * Prevents horizontal/cross-role field tampering and privilege escalation.
  */
 
+import {
+  evaluateStudentEligibility,
+  normalizeStudentVerificationStatus,
+} from './studentVerificationPolicy.js';
+
 export const SUPPORTED_ACCOUNT_ROLES = ['student', 'company', 'college', 'admin'];
 
 export const IMMUTABLE_GOVERNANCE_FIELDS = new Set([
@@ -12,6 +17,13 @@ export const IMMUTABLE_GOVERNANCE_FIELDS = new Set([
   'emailVerified',
   'collegeIdVerified',
   'collegeIdVerifiedAt',
+  'studentVerificationStatus',
+  'graduationYearVerified',
+  'graduationYearVerifiedAt',
+  'graduationYearVerifiedBy',
+  'pendingVerificationActionCount',
+  'collegeIdDocument',
+  'collegeIdDocumentFileId',
   'verificationExpiresAt',
   'reputationScore',
   'topPercentile',
@@ -79,7 +91,6 @@ export const ROLE_PROFILE_ALLOWED_FIELDS = {
     'gradYear',
     'experienceLevel',
     'collegeId',
-    'collegeIdDocument',
     'skills',
     'primarySkills',
     'projects',
@@ -260,6 +271,16 @@ export function validateRoleSettingsPayload(actorRole, data = {}, existingUser =
     return;
   }
 
+  if (
+    normalizedRole === 'student' &&
+    (existingUser?.graduationYearVerified === true || existingUser?.collegeIdVerified === true) &&
+    (data.graduationYear !== undefined || data.gradYear !== undefined)
+  ) {
+    throw createForbiddenError(
+      'Forbidden: verified graduation year cannot be modified after administrator confirmation'
+    );
+  }
+
   if (!SUPPORTED_ACCOUNT_ROLES.includes(normalizedRole)) {
     throw createForbiddenError(`Forbidden: unsupported account role "${normalizedRole}"`);
   }
@@ -350,12 +371,23 @@ export function sanitizeUserForClient(userDoc, { includeSessionCount = false } =
     ).length;
   }
 
+  const hasCollegeIdDocument = Boolean(obj.collegeIdDocumentFileId || obj.collegeIdDocument);
+  if (String(obj.role || '').toLowerCase() === 'student') {
+    obj.hasCollegeIdDocument = hasCollegeIdDocument;
+    obj.studentVerificationStatus = normalizeStudentVerificationStatus(obj);
+    obj.collegeIdVerified = Boolean(obj.collegeIdVerified);
+    obj.graduationYearVerified = Boolean(obj.graduationYearVerified);
+    obj.studentEligibility = evaluateStudentEligibility(obj);
+  }
+
   delete obj.password;
   delete obj.refreshTokens;
   delete obj.emailVerificationOtp;
   delete obj.emailVerificationOtpExpires;
   delete obj.passwordResetOtp;
   delete obj.passwordResetOtpExpires;
+  delete obj.collegeIdDocument;
+  delete obj.collegeIdDocumentFileId;
 
   return obj;
 }

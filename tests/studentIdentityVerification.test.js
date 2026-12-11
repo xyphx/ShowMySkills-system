@@ -1,0 +1,781 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { test } from 'node:test';
+import mongoose from 'mongoose';
+
+import User from '../api/src/models/User.js';
+import VerificationRequest from '../api/src/models/VerificationRequest.js';
+import Notification from '../api/src/models/Notification.js';
+import Internship from '../api/src/models/Internship.js';
+import InternshipAction from '../api/src/models/InternshipAction.js';
+import { verificationController } from '../api/src/controllers/verificationController.js';
+import { adminController } from '../api/src/controllers/adminController.js';
+import { internshipDetails } from '../api/src/controllers/internshipController.js';
+import { updateInternshipAction } from '../api/src/controllers/internshipActionController.js';
+import { applicationController } from '../api/src/controllers/applicationController.js';
+import { storageService } from '../api/src/services/storageService.js';
+import { validateUploadedFile } from '../api/src/services/uploadService.js';
+import { sanitizeUserForClient, validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
+import { sanitizeVerificationRequest } from '../api/src/utils/verificationSerializer.js';
+import {
+  PENDING_DISCOVERY_ACTION_LIMIT,
+  evaluateStudentEligibility,
+  hasGraduationYearPassed,
+} from '../api/src/utils/studentVerificationPolicy.js';
+import {
+  LOGIN_VERIFICATION_REMINDER_DURATION_MS,
+  buildStagedBatchPayload,
+  canStudentSubmitVerification,
+  clearLoginVerificationReminderState,
+  consumeLoginVerificationReminder,
+  isDraftDecisionValid,
+  markLoginVerificationReminderPending,
+  sortVerificationRequestsFifo,
+  validateStudentIdFile,
+} from '../web/src/features/verification/verificationUtils.mjs';
+import { resolveStudentActionGate } from '../web/src/features/internships/feedUtils.mjs';
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    setHeader(name, value) {
+      this.headers[name.toLowerCase()] = value;
+    },
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+    send(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+function makeQueryChain(value) {
+  const promise = Promise.resolve(value);
+  promise.select = () => promise;
+  promise.populate = () => promise;
+  promise.sort = () => promise;
+  promise.lean = () => promise;
+  return promise;
+}
+
+test('Schema & Upload Validation: rejects invalid types/sizes and supports on_hold, auditHistory, and graduationYear lock', () => {
+  assert.deepEqual([...VerificationRequest.schema.path('status').enumValues], [
+    'pending',
+    'on_hold',
+    'approved',
+    'rejected',
+  ]);
+  assert.ok(VerificationRequest.schema.paths.auditHistory);
+  assert.ok(VerificationRequest.schema.paths.confirmedGraduationYear);
+  assert.ok(User.schema.paths.graduationYearVerified);
+  assert.ok(User.schema.paths.studentVerificationStatus);
+  assert.ok(User.schema.paths.pendingVerificationActionCount);
+
+  // Backend upload rule validation
+  const okPdf = validateUploadedFile(
+    { originalname: 'id.pdf', mimetype: 'application/pdf', size: 1024, buffer: Buffer.from('pdf') },
+    'studentIdDocument',
+    { requireExtension: true }
+  );
+  assert.equal(okPdf.valid, true);
+
+  const badType = validateUploadedFile(
+    { originalname: 'script.exe', mimetype: 'application/x-msdownload', size: 100, buffer: Buffer.from('x') },
+    'studentIdDocument',
+    { requireExtension: true }
+  );
+  assert.equal(badType.valid, false);
+  assert.equal(badType.statusCode, 400);
+
+  const oversized = validateUploadedFile(
+    { originalname: 'big.png', mimetype: 'image/png', size: 6 * 1024 * 1024, buffer: Buffer.alloc(10) },
+    'studentIdDocument',
+    { requireExtension: true }
+  );
+  assert.equal(oversized.valid, false);
+
+  // Client upload validation
+  assert.equal(validateStudentIdFile({ name: 'card.jpg', type: 'image/jpeg', size: 2048 }).valid, true);
+  assert.equal(validateStudentIdFile({ name: 'bad.gif', type: 'image/gif', size: 100 }).valid, false);
+  assert.equal(validateStudentIdFile({ name: 'big.pdf', type: 'application/pdf', size: 6 * 1024 * 1024 }).valid, false);
+});
+
+test('Private ID Upload & Owner/Admin-Only Document Retrieval & Retention Deletion', async (t) => {
+  const validId = new mongoose.Types.ObjectId().toString();
+  const ownerId = new mongoose.Types.ObjectId().toString();
+  const otherStudentId = new mongoose.Types.ObjectId().toString();
+  const adminId = new mongoose.Types.ObjectId().toString();
+
+  const origFindById = VerificationRequest.findById;
+  const origExistsReq = VerificationRequest.exists;
+  const origDeleteOne = VerificationRequest.deleteOne;
+  const origDownload = storageService.downloadFile;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+  const origIsConfigured = storageService.isConfigured;
+  const origUserExists = User.exists;
+
+  let deletedFileId = null;
+
+  VerificationRequest.findById = (id) => {
+    if (String(id) !== validId) return makeQueryChain(null);
+    return makeQueryChain({
+      _id: validId,
+      user: ownerId,
+      status: 'rejected',
+      docFileId: 'storage-id-card-01',
+      docName: 'student_id.png',
+      docMimeType: 'image/png',
+    });
+  };
+  storageService.downloadFile = async (fileId) => ({
+    buffer: Buffer.from('PNGDATA'),
+    mimeType: 'image/png',
+    fileName: `${fileId}.png`,
+  });
+  storageService.isConfigured = () => true;
+  VerificationRequest.exists = async () => false;
+  VerificationRequest.deleteOne = async () => ({ deletedCount: 1 });
+  User.exists = async () => false;
+  storageService.deleteSupersededFile = async ({ fileId }) => {
+    deletedFileId = fileId;
+    return { deleted: true };
+  };
+
+  t.after(() => {
+    VerificationRequest.findById = origFindById;
+    VerificationRequest.exists = origExistsReq;
+    VerificationRequest.deleteOne = origDeleteOne;
+    storageService.downloadFile = origDownload;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+    storageService.isConfigured = origIsConfigured;
+    User.exists = origUserExists;
+  });
+
+  // Unrelated student denied 403
+  const forbiddenRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: validId }, user: { id: otherStudentId, role: 'student' } },
+    forbiddenRes,
+    () => {}
+  );
+  assert.equal(forbiddenRes.statusCode, 403);
+
+  // Company account denied 403
+  const companyRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: validId }, user: { id: otherStudentId, role: 'company' } },
+    companyRes,
+    () => {}
+  );
+  assert.equal(companyRes.statusCode, 403);
+
+  // Owner student allowed 200 with no-store private headers
+  const ownerRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: validId }, user: { id: ownerId, role: 'student' } },
+    ownerRes,
+    () => {}
+  );
+  assert.equal(ownerRes.statusCode, 200);
+  assert.equal(ownerRes.headers['cache-control'], 'private, no-store');
+  assert.equal(ownerRes.headers['x-content-type-options'], 'nosniff');
+  assert.equal(Buffer.isBuffer(ownerRes.body), true);
+
+  // Admin allowed 200
+  const adminRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: validId }, user: { id: adminId, role: 'admin' } },
+    adminRes,
+    () => {}
+  );
+  assert.equal(adminRes.statusCode, 200);
+
+  // Retention cleanup removes storage object ONLY on permanent admin delete
+  const delRes = createMockRes();
+  await verificationController.permanentDelete(
+    { params: { id: validId }, user: { id: adminId, role: 'admin' } },
+    delRes,
+    () => {}
+  );
+  assert.equal(delRes.statusCode, 200);
+  assert.equal(deletedFileId, 'storage-id-card-01');
+  assert.equal(delRes.body.data.fileDeleted, true);
+
+  // Verify app.js blocks public /uploads/college-ids static serving
+  const appSource = await fs.readFile(new URL('../api/src/app.js', import.meta.url), 'utf8');
+  assert.match(appSource, /app\.use\('\/uploads\/college-ids'/);
+  assert.match(appSource, /status\(403\)/);
+});
+
+test('Sanitization: strips raw ID document URLs/fileIds from user and verification payloads', () => {
+  const sanitizedUser = sanitizeUserForClient({
+    _id: 'u1',
+    role: 'student',
+    name: 'Dev Student',
+    collegeIdDocument: 'https://storage.xyphx.com/private/secret-id.png',
+    collegeIdDocumentFileId: 'file_secret_123',
+    studentVerificationStatus: 'pending',
+    graduationYear: 2027,
+    graduationYearVerified: false,
+    password: 'hash',
+    refreshTokens: [],
+  });
+
+  assert.equal(sanitizedUser.collegeIdDocument, undefined);
+  assert.equal(sanitizedUser.collegeIdDocumentFileId, undefined);
+  assert.equal(sanitizedUser.hasCollegeIdDocument, true);
+  assert.equal(sanitizedUser.studentVerificationStatus, 'pending');
+  assert.equal(sanitizedUser.studentEligibility.canOpenDetails, false);
+  assert.equal(sanitizedUser.studentEligibility.canBrowseListings, true);
+
+  const publicVer = sanitizeVerificationRequest(
+    {
+      _id: 'v1',
+      role: 'student',
+      type: 'College ID Document',
+      docUrl: 'https://storage.xyphx.com/private/secret-id.png',
+      docFileId: 'file_secret_123',
+      docName: 'id.png',
+      status: 'pending',
+    },
+    { viewerRole: 'company' }
+  );
+  assert.equal(publicVer.docUrl, undefined);
+  assert.equal(publicVer.docFileId, undefined);
+  assert.equal(publicVer.documentEndpoint, '');
+
+  const adminVer = sanitizeVerificationRequest(
+    {
+      _id: 'v1',
+      role: 'student',
+      type: 'College ID Document',
+      docUrl: 'https://storage.xyphx.com/private/secret-id.png',
+      docFileId: 'file_secret_123',
+      docName: 'id.png',
+      status: 'pending',
+    },
+    { viewerRole: 'admin' }
+  );
+  assert.equal(adminVer.docUrl, undefined);
+  assert.equal(adminVer.docFileId, undefined);
+  assert.equal(adminVer.documentEndpoint, '/api/verifications/v1/document');
+});
+
+test('FIFO Ordering, Held Requests, Staged Batch Save, Notifications & Graduation Year Locking', async (t) => {
+  const oldest = { id: '2', createdAt: '2026-01-01T10:00:00Z', status: 'pending' };
+  const middle = { id: '3', createdAt: '2026-01-02T10:00:00Z', status: 'pending' };
+  const newest = { id: '1', createdAt: '2026-01-03T10:00:00Z', status: 'pending' };
+  const sorted = sortVerificationRequestsFifo([newest, middle, oldest]);
+  assert.deepEqual(
+    sorted.map((i) => i.id),
+    ['2', '3', '1']
+  );
+
+  // Staged validation requires graduation year before approving a student
+  const studentReqMissingYear = {
+    id: 'r1',
+    role: 'student',
+    status: 'pending',
+    graduationYear: null,
+  };
+  assert.equal(isDraftDecisionValid(studentReqMissingYear, { status: 'approved' }), false);
+  assert.equal(
+    isDraftDecisionValid(studentReqMissingYear, { status: 'approved', graduationYear: '2027' }),
+    true
+  );
+  assert.equal(isDraftDecisionValid(studentReqMissingYear, { status: 'on_hold' }), true);
+  assert.equal(isDraftDecisionValid(studentReqMissingYear, { message: 'Upload clearer image' }), true);
+
+  const batchPayload = buildStagedBatchPayload([studentReqMissingYear], {
+    r1: { status: 'approved', graduationYear: '2027', message: 'Welcome verified student!' },
+  });
+  assert.equal(batchPayload.length, 1);
+  assert.equal(batchPayload[0].graduationYear, 2027);
+
+  // Batch controller: requires valid gradYear for student approval, saves approval/hold/message & creates notifications
+  const reqId1 = new mongoose.Types.ObjectId().toString();
+  const reqId2 = new mongoose.Types.ObjectId().toString();
+  const stuId1 = new mongoose.Types.ObjectId().toString();
+  const stuId2 = new mongoose.Types.ObjectId().toString();
+  const adminId = new mongoose.Types.ObjectId().toString();
+
+  const origVerFind = VerificationRequest.find;
+  const origVerUpdate = VerificationRequest.findByIdAndUpdate;
+  const origUserUpdate = User.findByIdAndUpdate;
+  const origNotifCreate = Notification.create;
+
+  const createdNotifications = [];
+  const updatedUsers = {};
+  const updatedReqs = {};
+
+  VerificationRequest.find = () =>
+    makeQueryChain([
+      {
+        _id: reqId1,
+        role: 'student',
+        status: 'pending',
+        graduationYear: null,
+        user: { _id: stuId1, name: 'Missing Year Student', role: 'student', graduationYear: null },
+      },
+      {
+        _id: reqId2,
+        role: 'student',
+        status: 'pending',
+        graduationYear: 2027,
+        user: { _id: stuId2, name: 'Held Student', role: 'student', graduationYear: 2027 },
+      },
+    ]);
+
+  VerificationRequest.findByIdAndUpdate = (id, update) => {
+    updatedReqs[String(id)] = update;
+    return makeQueryChain({
+      _id: id,
+      role: 'student',
+      status: update.$set.status,
+      graduationYear: update.$set.graduationYear ?? null,
+      confirmedGraduationYear: update.$set.confirmedGraduationYear ?? null,
+      user: { _id: String(id) === reqId1 ? stuId1 : stuId2, name: 'Student', role: 'student' },
+    });
+  };
+  User.findByIdAndUpdate = async (id, update) => {
+    updatedUsers[String(id)] = update.$set;
+    return { _id: id };
+  };
+  Notification.create = async (payload) => {
+    createdNotifications.push(payload);
+    return payload;
+  };
+
+  t.after(() => {
+    VerificationRequest.find = origVerFind;
+    VerificationRequest.findByIdAndUpdate = origVerUpdate;
+    User.findByIdAndUpdate = origUserUpdate;
+    Notification.create = origNotifCreate;
+  });
+
+  // Attempting batch approve when student has no graduationYear fails cleanly without mutating DB
+  const failBatchRes = createMockRes();
+  await adminController.batchReviewVerifications(
+    {
+      user: { id: adminId, role: 'admin' },
+      body: { decisions: [{ id: reqId1, status: 'approved' }] },
+    },
+    failBatchRes,
+    () => {}
+  );
+  assert.equal(failBatchRes.statusCode, 400);
+  assert.equal(Object.keys(updatedReqs).length, 0);
+
+  // Batch save with confirmed gradYear approval + on_hold + student notification message
+  const okBatchRes = createMockRes();
+  await adminController.batchReviewVerifications(
+    {
+      user: { id: adminId, role: 'admin' },
+      body: {
+        decisions: [
+          { id: reqId1, status: 'approved', graduationYear: 2028 },
+          { id: reqId2, status: 'on_hold', holdReason: 'ID glare detected', message: 'Please upload a clearer photo.' },
+        ],
+      },
+    },
+    okBatchRes,
+    () => {}
+  );
+  assert.equal(okBatchRes.statusCode, 200);
+  assert.equal(updatedUsers[stuId1].collegeIdVerified, true);
+  assert.equal(updatedUsers[stuId1].graduationYear, 2028);
+  assert.equal(updatedUsers[stuId1].graduationYearVerified, true);
+  assert.equal(updatedReqs[reqId1].$set.confirmedGraduationYear, 2028);
+  assert.equal(updatedUsers[stuId2].studentVerificationStatus, 'on_hold');
+  assert.equal(updatedReqs[reqId2].$set.status, 'on_hold');
+  assert.equal(createdNotifications.length, 2);
+  assert.equal(createdNotifications[1].type, 'verification');
+  assert.equal(createdNotifications[1].desc, 'Please upload a clearer photo.');
+
+  // Verified student CANNOT edit graduationYear via profile update policy
+  assert.throws(
+    () =>
+      validateRoleSettingsPayload(
+        'student',
+        { graduationYear: 2030 },
+        { role: 'student', email: 's@uni.edu', graduationYear: 2028, graduationYearVerified: true }
+      ),
+    (err) => err.statusCode === 403
+  );
+
+  // Student resubmission allowed only for rejected / on_hold / not_submitted, not pending/approved
+  assert.equal(canStudentSubmitVerification('rejected'), true);
+  assert.equal(canStudentSubmitVerification('on_hold'), true);
+  assert.equal(canStudentSubmitVerification('not_submitted'), true);
+  assert.equal(canStudentSubmitVerification('pending'), false);
+  assert.equal(canStudentSubmitVerification('approved'), false);
+});
+
+test('Internship Access Policy: Guest, Unverified, Pending (5-action cap), Approved, Expired Grad Year, Company & Admin', async (t) => {
+  const currentYear = new Date().getFullYear();
+  assert.equal(hasGraduationYearPassed(currentYear - 1), true);
+  assert.equal(hasGraduationYearPassed(currentYear), false);
+  assert.equal(hasGraduationYearPassed(currentYear + 1), false);
+
+  const internshipId = new mongoose.Types.ObjectId().toString();
+  const studentId = new mongoose.Types.ObjectId().toString();
+
+  const origUserFindById = User.findById;
+  const origUserFindOneAndUpdate = User.findOneAndUpdate;
+  const origInternshipFindById = Internship.findById;
+  const origInternshipFindOne = Internship.findOne;
+  const origActionCount = InternshipAction.countDocuments;
+  const origActionUpdate = InternshipAction.findOneAndUpdate;
+
+  let currentMockStudent = {
+    _id: studentId,
+    role: 'student',
+    graduationYear: currentYear + 1,
+    graduationYearVerified: false,
+    collegeIdVerified: false,
+    studentVerificationStatus: 'pending',
+    pendingVerificationActionCount: 0,
+  };
+
+  User.findById = () => makeQueryChain(currentMockStudent);
+  User.findOneAndUpdate = (filter) => {
+    const limit = filter?.pendingVerificationActionCount?.$lt ?? PENDING_DISCOVERY_ACTION_LIMIT;
+    if (currentMockStudent.pendingVerificationActionCount >= limit) {
+      return makeQueryChain(null);
+    }
+    currentMockStudent.pendingVerificationActionCount += 1;
+    return makeQueryChain(currentMockStudent);
+  };
+  Internship.findById = () => makeQueryChain({ _id: internshipId, role: 'SWE Intern', status: 'active' });
+  Internship.findOne = () => makeQueryChain({ _id: internshipId, role: 'SWE Intern', status: 'active' });
+  InternshipAction.countDocuments = async () => currentMockStudent.pendingVerificationActionCount;
+  InternshipAction.findOneAndUpdate = async (_filter, update) => ({
+    internship: internshipId,
+    decision: update.$set.decision || null,
+    saved: Boolean(update.$set.saved),
+  });
+
+  t.after(() => {
+    User.findById = origUserFindById;
+    User.findOneAndUpdate = origUserFindOneAndUpdate;
+    Internship.findById = origInternshipFindById;
+    Internship.findOne = origInternshipFindOne;
+    InternshipAction.countDocuments = origActionCount;
+    InternshipAction.findOneAndUpdate = origActionUpdate;
+  });
+
+  // 1. Guest blocked from details with 401 LOGIN_REQUIRED
+  const guestDetailRes = createMockRes();
+  await internshipDetails({ params: { id: internshipId }, user: null }, guestDetailRes, () => {});
+  assert.equal(guestDetailRes.statusCode, 401);
+  assert.equal(guestDetailRes.body.code, 'LOGIN_REQUIRED');
+
+  // 2. Pending student blocked from details & saving (403 VERIFICATION_REQUIRED)
+  const pendingDetailRes = createMockRes();
+  await internshipDetails(
+    { params: { id: internshipId }, user: { id: studentId, role: 'student' } },
+    pendingDetailRes,
+    () => {}
+  );
+  assert.equal(pendingDetailRes.statusCode, 403);
+  assert.equal(pendingDetailRes.body.code, 'VERIFICATION_REQUIRED');
+
+  const pendingSaveRes = createMockRes();
+  await updateInternshipAction(
+    { params: { id: internshipId }, body: { action: 'saved' }, user: { id: studentId, role: 'student' } },
+    pendingSaveRes,
+    () => {}
+  );
+  assert.equal(pendingSaveRes.statusCode, 403);
+  assert.equal(pendingSaveRes.body.code, 'VERIFICATION_REQUIRED');
+
+  // 3. Pending student gets 5 server-counted Accept/Reject actions; 6th blocked with 403 PENDING_ACTION_LIMIT_REACHED
+  for (let i = 1; i <= 5; i++) {
+    const res = createMockRes();
+    await updateInternshipAction(
+      {
+        params: { id: internshipId },
+        body: { action: i % 2 === 0 ? 'rejected' : 'accepted' },
+        user: { id: studentId, role: 'student' },
+      },
+      res,
+      () => {}
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.eligibility.remainingPendingActions, 5 - i);
+  }
+
+  const sixthRes = createMockRes();
+  await updateInternshipAction(
+    { params: { id: internshipId }, body: { action: 'accepted' }, user: { id: studentId, role: 'student' } },
+    sixthRes,
+    () => {}
+  );
+  assert.equal(sixthRes.statusCode, 403);
+  assert.equal(sixthRes.body.code, 'PENDING_ACTION_LIMIT_REACHED');
+
+  // UI helper detects limit reached cleanly
+  const limitGate = resolveStudentActionGate({
+    eligibility: evaluateStudentEligibility(currentMockStudent, { pendingActionCount: 5 }),
+    action: 'accepted',
+  });
+  assert.equal(limitGate.blocked, true);
+  assert.equal(limitGate.banner.href, '/verification');
+
+  // 4. Approved non-expired student unlocks details & saving
+  currentMockStudent = {
+    ...currentMockStudent,
+    collegeIdVerified: true,
+    studentVerificationStatus: 'approved',
+    graduationYear: currentYear,
+    graduationYearVerified: true,
+  };
+  const verifiedDetailRes = createMockRes();
+  await internshipDetails(
+    { params: { id: internshipId }, user: { id: studentId, role: 'student' } },
+    verifiedDetailRes,
+    () => {}
+  );
+  assert.equal(verifiedDetailRes.statusCode, 200);
+
+  const verifiedSaveRes = createMockRes();
+  await updateInternshipAction(
+    { params: { id: internshipId }, body: { action: 'saved' }, user: { id: studentId, role: 'student' } },
+    verifiedSaveRes,
+    () => {}
+  );
+  assert.equal(verifiedSaveRes.statusCode, 200);
+
+  // 5. Verified student whose graduation year has passed is blocked with GRADUATION_EXPIRED
+  currentMockStudent = {
+    ...currentMockStudent,
+    graduationYear: currentYear - 1,
+    graduationYearVerified: true,
+  };
+  const expiredDetailRes = createMockRes();
+  await internshipDetails(
+    { params: { id: internshipId }, user: { id: studentId, role: 'student' } },
+    expiredDetailRes,
+    () => {}
+  );
+  assert.equal(expiredDetailRes.statusCode, 403);
+  assert.equal(expiredDetailRes.body.code, 'GRADUATION_EXPIRED');
+
+  const expiredActionRes = createMockRes();
+  await updateInternshipAction(
+    { params: { id: internshipId }, body: { action: 'accepted' }, user: { id: studentId, role: 'student' } },
+    expiredActionRes,
+    () => {}
+  );
+  assert.equal(expiredActionRes.statusCode, 403);
+  assert.equal(expiredActionRes.body.code, 'GRADUATION_EXPIRED');
+
+  // 6. Company and Admin retain unrestricted access to details
+  for (const role of ['company', 'admin']) {
+    const res = createMockRes();
+    await internshipDetails(
+      { params: { id: internshipId }, user: { id: new mongoose.Types.ObjectId().toString(), role } },
+      res,
+      () => {}
+    );
+    assert.equal(res.statusCode, 200);
+  }
+});
+
+test('Login 3-second verification reminder triggers once per login and UI completion banner exposes Verify profile', async () => {
+  assert.equal(LOGIN_VERIFICATION_REMINDER_DURATION_MS, 3000);
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  const unverifiedStudent = { role: 'student', collegeIdVerified: false };
+  markLoginVerificationReminderPending(mockStorage);
+  assert.equal(consumeLoginVerificationReminder(unverifiedStudent, mockStorage), true);
+  // Repeated renders/navigations do NOT re-trigger
+  assert.equal(consumeLoginVerificationReminder(unverifiedStudent, mockStorage), false);
+
+  // Logout clears state for next login
+  clearLoginVerificationReminderState(mockStorage);
+  markLoginVerificationReminderPending(mockStorage);
+  assert.equal(consumeLoginVerificationReminder({ role: 'student', collegeIdVerified: true }, mockStorage), false);
+
+  const bannerSource = await fs.readFile(
+    new URL('../web/src/features/profile/CompletionBanner.jsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(bannerSource, /href="\/verification"/);
+  assert.match(bannerSource, /Verify profile/);
+
+  const adminPageSource = await fs.readFile(
+    new URL('../web/src/app/admin/verifications/page.jsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(adminPageSource, /sticky-save-approve-bar/);
+  assert.match(adminPageSource, /Save and Approve/);
+  assert.match(adminPageSource, /id:\s*"on_hold",\s*label:\s*"On Hold"/);
+  assert.match(adminPageSource, /filter-tab-\$\{chip\.id\}/);
+});
+
+test('Controller Integration: submit upload, resubmission guard, FIFO getVerifications, and application eligibility gates', async (t) => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  const internshipId = new mongoose.Types.ObjectId().toString();
+  const currentYear = new Date().getFullYear();
+
+  const origUserFindById = User.findById;
+  const origUserUpdate = User.findByIdAndUpdate;
+  const origVerFindOne = VerificationRequest.findOne;
+  const origVerCreate = VerificationRequest.create;
+  const origVerFind = VerificationRequest.find;
+  const origUploadFile = storageService.uploadFile;
+  const origIntFindById = Internship.findById;
+
+  let storedUser = {
+    _id: userId,
+    role: 'student',
+    college: 'NIT',
+    branch: 'CSE',
+    graduationYear: currentYear + 1,
+    graduationYearVerified: false,
+    collegeIdVerified: false,
+    studentVerificationStatus: 'not_submitted',
+  };
+  let latestReqDoc = null;
+  let capturedSort = null;
+
+  User.findById = () => makeQueryChain(storedUser);
+  User.findByIdAndUpdate = async (_id, update) => {
+    storedUser = { ...storedUser, ...(update.$set || {}) };
+    return storedUser;
+  };
+  VerificationRequest.findOne = () => makeQueryChain(latestReqDoc);
+  VerificationRequest.create = async (payload) => {
+    latestReqDoc = { _id: new mongoose.Types.ObjectId().toString(), ...payload };
+    return latestReqDoc;
+  };
+  VerificationRequest.find = () => {
+    const chain = Promise.resolve([
+      { _id: '1', createdAt: new Date('2026-01-01T00:00:00Z'), status: 'pending', role: 'student', type: 'College ID Document', user: { name: 'First Student', email: 'first@edu.test' } },
+      { _id: '2', createdAt: new Date('2026-01-02T00:00:00Z'), status: 'pending', role: 'student', type: 'College ID Document', user: { name: 'Second Student', email: 'second@edu.test' } },
+    ]);
+    chain.populate = () => chain;
+    chain.sort = (sortArg) => {
+      capturedSort = sortArg;
+      return chain;
+    };
+    return chain;
+  };
+  storageService.uploadFile = async ({ originalName, mimeType, buffer }) => ({
+    fileId: 'priv_file_999',
+    url: 'https://storage.xyphx.test/internal/priv_file_999',
+    originalName,
+    mimeType,
+    sizeBytes: buffer.length,
+  });
+  Internship.findById = async () => ({ _id: internshipId, role: 'Intern', status: 'active' });
+
+  t.after(() => {
+    User.findById = origUserFindById;
+    User.findByIdAndUpdate = origUserUpdate;
+    VerificationRequest.findOne = origVerFindOne;
+    VerificationRequest.create = origVerCreate;
+    VerificationRequest.find = origVerFind;
+    storageService.uploadFile = origUploadFile;
+    Internship.findById = origIntFindById;
+  });
+
+  // 1. Initial submission uploads to centralized storage and omits raw docUrl
+  const subRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: userId, role: 'student' },
+      body: { institution: 'NIT', graduationYear: String(currentYear + 1) },
+      file: { originalname: 'id.jpg', mimetype: 'image/jpeg', size: 1024, buffer: Buffer.from('jpg') },
+    },
+    subRes,
+    (err) => { throw err; }
+  );
+  assert.equal(subRes.statusCode, 201);
+  assert.equal(subRes.body.data.status, 'pending');
+  assert.equal(subRes.body.data.docUrl, undefined);
+  assert.equal(subRes.body.data.docFileId, undefined);
+  assert.equal(storedUser.studentVerificationStatus, 'pending');
+
+  // 2. Duplicate submission while pending is blocked with 409 Conflict
+  const dupRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: userId, role: 'student' },
+      body: { institution: 'NIT' },
+      file: { originalname: 'id2.jpg', mimetype: 'image/jpeg', size: 1024, buffer: Buffer.from('jpg') },
+    },
+    dupRes,
+    (err) => { throw err; }
+  );
+  assert.equal(dupRes.statusCode, 409);
+
+  // 3. Resubmission allowed after admin rejects or places on_hold
+  storedUser.studentVerificationStatus = 'rejected';
+  latestReqDoc = { ...latestReqDoc, status: 'rejected', changesRequested: true };
+  const resubRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: userId, role: 'student' },
+      body: { institution: 'NIT', notes: 'Updated scan' },
+      file: { originalname: 'id-clear.png', mimetype: 'image/png', size: 2048, buffer: Buffer.from('png') },
+    },
+    resubRes,
+    (err) => { throw err; }
+  );
+  assert.equal(resubRes.statusCode, 201);
+  assert.equal(resubRes.body.data.auditHistory[0].action, 'resubmitted');
+
+  // 4. FIFO queue ordering uses ascending createdAt
+  const queueRes = createMockRes();
+  await adminController.getVerifications(
+    { query: { status: 'pending', search: 'First' } },
+    queueRes,
+    (err) => { throw err; }
+  );
+  assert.equal(queueRes.statusCode, 200);
+  assert.deepEqual(capturedSort, { createdAt: 1, _id: 1 });
+  assert.equal(queueRes.body.data.length, 1);
+  assert.equal(queueRes.body.data[0].user.name, 'First Student');
+
+  // 5. Unverified & expired students blocked from applying via POST /api/applications
+  const unverifiedApplyRes = createMockRes();
+  await applicationController.apply(
+    { user: { id: userId, role: 'student' }, body: { internshipId } },
+    unverifiedApplyRes,
+    (err) => { throw err; }
+  );
+  assert.equal(unverifiedApplyRes.statusCode, 403);
+  assert.equal(unverifiedApplyRes.body.code, 'VERIFICATION_REQUIRED');
+
+  storedUser = {
+    ...storedUser,
+    collegeIdVerified: true,
+    studentVerificationStatus: 'approved',
+    graduationYear: currentYear - 1,
+    graduationYearVerified: true,
+  };
+  const expiredApplyRes = createMockRes();
+  await applicationController.apply(
+    { user: { id: userId, role: 'student' }, body: { internshipId } },
+    expiredApplyRes,
+    (err) => { throw err; }
+  );
+  assert.equal(expiredApplyRes.statusCode, 403);
+  assert.equal(expiredApplyRes.body.code, 'GRADUATION_EXPIRED');
+});

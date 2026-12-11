@@ -22,6 +22,11 @@ import {
 import { useSidebar } from "@/context/SidebarContext";
 import { notificationService, authService, tokenStorage } from "@/services/apiClient";
 import { getUserRole, useAuth } from "@/hooks/useAuth";
+import {
+  LOGIN_VERIFICATION_REMINDER_DURATION_MS,
+  clearLoginVerificationReminderState,
+  consumeLoginVerificationReminder,
+} from "@/features/verification/verificationUtils.mjs";
 import { NotificationList } from "@/features/notifications/NotificationList.mjs";
 import {
   markNotificationRead,
@@ -41,6 +46,7 @@ export default function DashboardHeader({
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [planToast, setPlanToast] = useState("");
+  const [showVerifyReminder, setShowVerifyReminder] = useState(false);
   const { user, authResolved, hasSession } = useAuth();
 
   useEffect(() => {
@@ -92,6 +98,9 @@ export default function DashboardHeader({
   // Handle role sign-out and session cleanup, redirecting to public landing page (/)
   const handleLogout = async () => {
     setShowProfileMenu(false);
+    clearLoginVerificationReminderState(
+      typeof sessionStorage !== "undefined" ? sessionStorage : null
+    );
     try {
       await authService.logout();
     } catch (err) {
@@ -121,6 +130,20 @@ export default function DashboardHeader({
       }
     }
   }, [authResolved, hasSession, pathname]);
+
+  // Show a temporary 3-second verification reminder once after login for unverified students
+  useEffect(() => {
+    if (!authResolved || !hasSession || !user) return;
+    const storage = typeof sessionStorage !== "undefined" ? sessionStorage : null;
+    if (!consumeLoginVerificationReminder(user, storage)) return;
+
+    setShowVerifyReminder(true);
+    const timer = setTimeout(() => {
+      setShowVerifyReminder(false);
+    }, LOGIN_VERIFICATION_REMINDER_DURATION_MS);
+
+    return () => clearTimeout(timer);
+  }, [authResolved, hasSession, user]);
 
   const routeRole = pathname.startsWith("/company")
     ? "company"
@@ -167,6 +190,7 @@ export default function DashboardHeader({
       : "Here's how your profile is performing this week";
 
   return (
+    <>
     <header
       id="dashboard-header"
       className="sticky top-0 z-[60] px-4 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between border-b border-gray-100 bg-[#F7F9F9]/85 backdrop-blur-md shrink-0"
@@ -621,5 +645,36 @@ export default function DashboardHeader({
         </div>
       )}
     </header>
+    {showVerifyReminder && role === "student" && (
+      <div
+        id="login-verification-reminder"
+        data-testid="login-verification-reminder"
+        role="status"
+        aria-live="polite"
+        className="fixed top-14 sm:top-16 left-0 md:left-[220px] right-0 z-[55] px-4 sm:px-8 pt-2 pointer-events-none flex justify-center"
+      >
+        <Link
+          href="/verification"
+          onClick={() => setShowVerifyReminder(false)}
+          className="pointer-events-auto w-full max-w-3xl rounded-2xl border-2 border-[#4B9C93] bg-[#0F4C45] text-white shadow-lg px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#135D54] transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldCheck className="w-5 h-5 text-[#99F6E4] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-bold leading-snug">
+                Verify your student profile
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#CCFBF1] truncate">
+                Upload your student ID card to unlock saved internships and full role details.
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-white text-[#0F4C45] px-3 py-1 text-xs font-bold">
+            Verify Now →
+          </span>
+        </Link>
+      </div>
+    )}
+    </>
   );
 }

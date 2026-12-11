@@ -67,6 +67,7 @@ const makeForm = (user) => {
 const cleanRows = (items, field) => items.filter((item) => item[field]?.trim());
 
 export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded }) {
+  const isGraduationYearLocked = Boolean(user.graduationYearVerified || user.collegeIdVerified);
   const [form, setForm] = useState(() => makeForm(user));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -121,7 +122,7 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
       return;
     }
     const year = form.graduationYear.trim();
-    if (year && (!/^\d{4}$/.test(year) || Number(year) < 1900 || Number(year) > 2200)) {
+    if (!isGraduationYearLocked && year && (!/^\d{4}$/.test(year) || Number(year) < 1900 || Number(year) > 2200)) {
       setError("Enter a valid four-digit graduation year.");
       return;
     }
@@ -135,7 +136,7 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
       college: form.college.trim(),
       course: form.course.trim(),
       branch: form.branch.trim(),
-      ...(year ? { graduationYear: Number(year) } : {}),
+      ...(!isGraduationYearLocked && year ? { graduationYear: Number(year) } : {}),
       experienceLevel: form.experienceLevel,
       openToWorkMessage: form.openToWorkMessage.trim(),
       portfolioUrl: form.portfolioUrl.trim(),
@@ -290,7 +291,27 @@ export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded
               <Field label="College / university"><input maxLength={160} value={form.college} onChange={(e) => update("college", e.target.value)} className={inputClass} /></Field>
               <Field label="Course"><input maxLength={120} value={form.course} onChange={(e) => update("course", e.target.value)} className={inputClass} /></Field>
               <Field label="Branch"><input maxLength={120} value={form.branch} onChange={(e) => update("branch", e.target.value)} className={inputClass} /></Field>
-              <Field label="Graduation year"><input type="number" min="1900" max="2200" value={form.graduationYear} onChange={(e) => update("graduationYear", e.target.value)} className={inputClass} /></Field>
+              <div className="min-w-0 block">
+                <label htmlFor="profile-graduation-year" className="mb-1.5 block text-xs font-semibold text-gray-700">
+                  Graduation year
+                </label>
+                <input
+                  id="profile-graduation-year"
+                  type="number"
+                  min="1900"
+                  max="2200"
+                  disabled={isGraduationYearLocked}
+                  readOnly={isGraduationYearLocked}
+                  value={form.graduationYear}
+                  onChange={(e) => update("graduationYear", e.target.value)}
+                  className={`${inputClass} ${isGraduationYearLocked ? "bg-gray-100 text-gray-500 cursor-not-allowed" : ""}`}
+                />
+                {isGraduationYearLocked && (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                    Admin-verified graduation year is locked and cannot be edited.
+                  </p>
+                )}
+              </div>
               <Field label="Experience level"><select value={form.experienceLevel} onChange={(e) => update("experienceLevel", e.target.value)} className={inputClass}>
                 <option value="">Select level</option><option>Beginner</option><option>Intermediate</option><option>Experienced</option>
               </select></Field>

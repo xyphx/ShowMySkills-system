@@ -167,6 +167,29 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    studentVerificationStatus: {
+      type: String,
+      enum: ['not_submitted', 'pending', 'on_hold', 'approved', 'rejected'],
+      default: 'not_submitted',
+    },
+    graduationYearVerified: {
+      type: Boolean,
+      default: false,
+    },
+    graduationYearVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    graduationYearVerifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    pendingVerificationActionCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     verificationExpiresAt: {
       type: Date,
       default: null,

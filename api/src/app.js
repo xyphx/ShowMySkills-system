@@ -111,6 +111,14 @@ app.use(
   })
 );
 
+// Student identity documents must NEVER be exposed through public static routes
+app.use('/uploads/college-ids', (req, res) => {
+  res.status(403).json({
+    success: false,
+    message: 'Access denied: identity verification documents are private.',
+  });
+});
+
 // Static file serving for other uploads with restricted caching & noSniff
 app.use(
   '/uploads',

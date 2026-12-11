@@ -65,6 +65,14 @@ export const UPLOAD_RULES = {
     errorMessage:
       'Unsupported file format. Only PDF, JPEG, PNG, and WebP files are allowed for project media.',
   },
+  studentIdDocument: {
+    label: 'student ID card',
+    maxSizeBytes: 5 * MB,
+    allowedMimes: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+    allowedExts: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    errorMessage:
+      'Unsupported student ID format. Only JPEG, PNG, WebP images or PDF files up to 5 MB are allowed.',
+  },
 };
 
 export const MEDIA_UPLOAD_TYPE_TO_CATEGORY = Object.freeze({
@@ -144,6 +152,7 @@ export const uploadCompanyLogo = createUploader('companyLogo');
 export const uploadCompanyBackground = createUploader('companyBackground');
 export const uploadChatAttachment = createUploader('chatAttachment');
 export const uploadInternshipPoster = createUploader('internshipPoster');
+export const uploadStudentIdDocument = createUploader('studentIdDocument');
 
 // Centralized Object Storage In-Memory Upload (used by /api/media/upload)
 export const uploadMemory = multer({

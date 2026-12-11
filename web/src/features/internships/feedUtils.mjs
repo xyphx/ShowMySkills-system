@@ -192,3 +192,84 @@ export function resolveGuestActionAttempt({ accessToken, action, onRequireLogin 
   }
   return { blocked: true, prompt };
 }
+
+export function resolveStudentActionGate({ eligibility, action } = {}) {
+  if (!eligibility || eligibility.role !== "student") {
+    return { blocked: false, banner: null };
+  }
+
+  const normalized = String(action || "").trim().toLowerCase();
+
+  if (eligibility.graduationExpired || eligibility.blockCode === "GRADUATION_EXPIRED") {
+    return {
+      blocked: true,
+      banner: {
+        code: "GRADUATION_EXPIRED",
+        title: "Graduation eligibility ended",
+        message:
+          eligibility.blockMessage ||
+          "Your confirmed graduation year has passed. Contact support or request an admin review to update it.",
+        ctaLabel: "Contact Support",
+        href: "/help",
+      },
+    };
+  }
+
+  if (normalized === "saved" || normalized === "save") {
+    if (!eligibility.canSaveInternships) {
+      return {
+        blocked: true,
+        banner: {
+          code: "VERIFICATION_REQUIRED",
+          title: "Verification required to save internships",
+          message:
+            eligibility.blockMessage ||
+            "Complete and get approved for student ID verification before saving internships.",
+          ctaLabel: "Verify Profile",
+          href: "/verification",
+        },
+      };
+    }
+    return { blocked: false, banner: null };
+  }
+
+  if (
+    normalized === "accepted" ||
+    normalized === "rejected" ||
+    normalized === "right" ||
+    normalized === "left" ||
+    normalized === "skipped"
+  ) {
+    if (eligibility.verificationStatus === "pending" && !eligibility.canSwipeDiscover) {
+      return {
+        blocked: true,
+        banner: {
+          code: "PENDING_ACTION_LIMIT_REACHED",
+          title: "Verification pending — 5-action limit reached",
+          message:
+            eligibility.blockMessage ||
+            "You have used all 5 discovery actions allowed while verification is pending. Complete or await verification to unlock unlimited discovery actions.",
+          ctaLabel: "View Verification",
+          href: "/verification",
+        },
+      };
+    }
+
+    if (!eligibility.canSwipeDiscover) {
+      return {
+        blocked: true,
+        banner: {
+          code: eligibility.discoveryBlockCode || "VERIFICATION_REQUIRED",
+          title: "Verify your student profile to interact",
+          message:
+            eligibility.blockMessage ||
+            "Submit your student ID verification in Verification Centre to accept or skip internships.",
+          ctaLabel: "Verify Profile",
+          href: "/verification",
+        },
+      };
+    }
+  }
+
+  return { blocked: false, banner: null };
+}
