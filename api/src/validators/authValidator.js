@@ -53,28 +53,11 @@ export const validateRegister = (req, res, next) => {
     });
   }
 
-  if (!phone) {
-    return res.status(400).json({
-      success: false,
-      message: 'Phone number is required',
-    });
-  }
-
   if (!password || String(password).length < 6) {
     return res.status(400).json({
       success: false,
       message: 'Password must be at least 6 characters long',
     });
-  }
-
-  // Student specific validation
-  if (role === 'student') {
-    if (!college || !graduationYear || !collegeId) {
-      return res.status(400).json({
-        success: false,
-        message: 'College, graduation year, and college ID are required for student accounts',
-      });
-    }
   }
 
   next();
