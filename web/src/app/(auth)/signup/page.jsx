@@ -26,8 +26,7 @@ const signupRoleConfigs = {
     namePlaceholder: "e.g. XYZ Company",
     emailLabel: "Office Email Address",
     emailPlaceholder: "hello@xyzcompany.com",
-    hasWebsite: true,
-    websitePlaceholder: "e.g. https://xyzcompany.com",
+    hasWebsite: false,
     illustration: "/Signup/Company.png",
     dashboardRoute: "/company/dashboard",
   },
@@ -694,45 +693,15 @@ function SignupFormContent() {
         return;
       }
 
-      if (!studentCollege.trim()) {
-        setError("College or University name is required");
-        return;
-      }
-
-      if (!studentGraduationYear) {
-        setError("Graduation year is required");
-        return;
-      }
-
-      if (!studentCollegeId.trim()) {
-        setError("College ID / Roll Number is required");
-        return;
-      }
-
-      const cleanPhone = studentPhone.trim().replace(/^0+/, "");
-      if (!cleanPhone) {
-        setError("Phone number is required");
-        return;
-      }
-
-      const formattedPhone = `${studentCountryCode}${cleanPhone}`;
-
       setLoading(true);
       try {
         const formData = new FormData();
         formData.append("name", fullName.trim());
         formData.append("email", email.trim().toLowerCase());
-        formData.append("phone", formattedPhone);
         formData.append("password", password);
         formData.append("role", "student");
-        formData.append("college", studentCollege.trim());
-        formData.append("graduationYear", String(studentGraduationYear));
-        formData.append("collegeId", studentCollegeId.trim());
         if (studentVerificationToken) {
           formData.append("verificationToken", studentVerificationToken);
-        }
-        if (studentCollegeIdFile) {
-          formData.append("collegeIdFile", studentCollegeIdFile);
         }
 
         const res = await authService.register(formData);
@@ -1747,195 +1716,6 @@ function SignupFormContent() {
                       </div>
                     </div>
                   )}
-
-                  {/* Student Field 3: Phone Number with Country Code */}
-                  <div className="space-y-1">
-                    <label htmlFor="student-phone-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                      Phone Number *
-                    </label>
-                    <div className="flex items-center gap-2">
-                      {/* Visually separate Country Code Selector */}
-                      <div className="w-[110px] sm:w-[130px] h-[42px] px-2 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all flex items-center shrink-0">
-                        <select
-                          id="student-country-code"
-                          aria-label="Country Code"
-                          value={studentCountryCode}
-                          onChange={(e) => setStudentCountryCode(e.target.value)}
-                          className="w-full bg-transparent text-xs sm:text-sm font-semibold text-[#1F2937] focus:outline-none cursor-pointer"
-                        >
-                          {COUNTRY_CODES.map((item) => (
-                            <option key={item.code} value={item.code}>
-                              {item.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Phone Input */}
-                      <div className="flex-1 flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all min-w-0">
-                        <svg
-                          className="w-4 h-4 text-[#4A5565] shrink-0 opacity-80"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          xmlns="http://www.w3.org/2000/svg"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M9.2214 11.0458C9.35909 11.109 9.51422 11.1235 9.66122 11.0867C9.80823 11.05 9.93834 10.9643 10.0301 10.8438L10.2668 10.5337C10.391 10.3681 10.5521 10.2337 10.7372 10.1411C10.9224 10.0486 11.1266 10.0004 11.3336 10.0004H13.3337C13.6874 10.0004 14.0265 10.1409 14.2766 10.3909C14.5267 10.641 14.6672 10.9802 14.6672 11.3338V13.334C14.6672 13.6876 14.5267 14.0268 14.2766 14.2769C14.0265 14.5269 13.6874 14.6674 13.3337 14.6674C10.1509 14.6674 7.09838 13.403 4.84776 11.1524C2.59715 8.90179 1.33276 5.8493 1.33276 2.66645C1.33276 2.3128 1.47325 1.97363 1.72332 1.72356C1.97339 1.47349 2.31255 1.33301 2.6662 1.33301H4.66636C5.02001 1.33301 5.35918 1.47349 5.60925 1.72356C5.85932 1.97363 5.9998 2.3128 5.9998 2.66645V4.66661C5.9998 4.87362 5.95161 5.07779 5.85903 5.26294C5.76645 5.4481 5.63204 5.60915 5.46643 5.73336L5.1544 5.96738C5.032 6.06084 4.94573 6.19379 4.91024 6.34364C4.87476 6.4935 4.89224 6.65102 4.95972 6.78944C5.87091 8.64017 7.36953 10.1369 9.2214 11.0458Z"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                        <input
-                          type="tel"
-                          required
-                          id="student-phone-input"
-                          value={studentPhone}
-                          onChange={(e) => setStudentPhone(e.target.value)}
-                          placeholder="98765 43210"
-                          className="w-full bg-transparent pl-2 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Student Field 4 & 5: College & Graduation Year (2-column grid) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label htmlFor="student-college-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        College / University *
-                      </label>
-                      <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                        <input
-                          type="text"
-                          required
-                          id="student-college-input"
-                          value={studentCollege}
-                          onChange={(e) => setStudentCollege(e.target.value)}
-                          placeholder="e.g. National Institute of Tech"
-                          className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label htmlFor="student-grad-year-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        Graduation Year *
-                      </label>
-                      <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                        <input
-                          type="number"
-                          required
-                          min={2020}
-                          max={2035}
-                          id="student-grad-year-input"
-                          value={studentGraduationYear}
-                          onChange={(e) => setStudentGraduationYear(e.target.value)}
-                          placeholder="e.g. 2026"
-                          className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Student Field 6: College ID / Roll Number */}
-                  <div className="space-y-1">
-                    <label htmlFor="student-college-id-input" className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                      College ID / Roll Number *
-                    </label>
-                    <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                      <input
-                        type="text"
-                        required
-                        id="student-college-id-input"
-                        value={studentCollegeId}
-                        onChange={(e) => setStudentCollegeId(e.target.value)}
-                        placeholder="e.g. UNI-2022-CS-042"
-                        className="w-full bg-transparent text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Student Field 7: College ID Document Upload Control */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                        College ID Proof <span className="text-gray-400 font-normal">(Optional)</span>
-                      </label>
-                      <span className="text-[11px] text-[#4A5565]">JPG, PNG, PDF ≤ 5MB</span>
-                    </div>
-
-                    <input
-                      type="file"
-                      ref={studentFileInputRef}
-                      accept="image/jpeg,image/png,application/pdf"
-                      onChange={handleStudentCollegeIdSelect}
-                      className="hidden"
-                      id="student-college-id-file-input"
-                    />
-
-                    {!studentCollegeIdFile ? (
-                      <div
-                        onClick={() => studentFileInputRef.current?.click()}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            studentFileInputRef.current?.click();
-                          }
-                        }}
-                        role="button"
-                        tabIndex={0}
-                        aria-label="Upload College ID Document"
-                        className="flex items-center gap-3 p-3 rounded-lg border border-dashed border-[#DADADA] bg-[#F9FAFB] hover:border-[#4B9C93] hover:bg-emerald-50/20 cursor-pointer transition-all"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center text-[#009689] shrink-0">
-                          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="17 8 12 3 7 8" />
-                            <line x1="12" y1="3" x2="12" y2="15" />
-                          </svg>
-                        </div>
-                        <div className="text-left min-w-0">
-                          <p className="text-xs font-semibold text-[#1F2937]">Upload student ID card proof</p>
-                          <p className="text-[11px] text-[#4A5565]">Attach proof for verified badge</p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-3 p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/30">
-                        {studentCollegeIdPreview ? (
-                          <img
-                            src={studentCollegeIdPreview}
-                            alt="ID Preview"
-                            className="w-10 h-10 object-cover rounded border border-emerald-300 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-10 h-10 rounded bg-emerald-100 flex items-center justify-center text-emerald-800 font-bold text-xs shrink-0">
-                            PDF
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1 text-left">
-                          <p className="text-xs font-bold text-[#1F2937] truncate">
-                            {studentCollegeIdFile.name}
-                          </p>
-                          <p className="text-[11px] text-gray-500">
-                            {(studentCollegeIdFile.size / 1024).toFixed(1)} KB •{" "}
-                            <span className="text-emerald-700 font-semibold">Attached</span>
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleRemoveStudentCollegeId}
-                          className="text-xs font-semibold text-red-500 hover:text-red-700 px-2 py-1 rounded cursor-pointer shrink-0"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    )}
-                    {studentFileError && (
-                      <p className="text-xs text-red-500 font-medium">{studentFileError}</p>
-                    )}
-                  </div>
                 </>
               ) : (
                 <>
@@ -1999,35 +1779,37 @@ function SignupFormContent() {
                     </div>
                   </div>
 
-                  {/* Field 3: Phone Number */}
-                  <div className="space-y-1">
-                    <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
-                      Phone Number
-                    </label>
-                    <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
-                      <svg
-                        className="w-4 h-4 text-[#4A5565] shrink-0 opacity-80"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <path
-                          d="M9.2214 11.0458C9.35909 11.109 9.51422 11.1235 9.66122 11.0867C9.80823 11.05 9.93834 10.9643 10.0301 10.8438L10.2668 10.5337C10.391 10.3681 10.5521 10.2337 10.7372 10.1411C10.9224 10.0486 11.1266 10.0004 11.3336 10.0004H13.3337C13.6874 10.0004 14.0265 10.1409 14.2766 10.3909C14.5267 10.641 14.6672 10.9802 14.6672 11.3338V13.334C14.6672 13.6876 14.5267 14.0268 14.2766 14.2769C14.0265 14.5269 13.6874 14.6674 13.3337 14.6674C10.1509 14.6674 7.09838 13.403 4.84776 11.1524C2.59715 8.90179 1.33276 5.8493 1.33276 2.66645C1.33276 2.3128 1.47325 1.97363 1.72332 1.72356C1.97339 1.47349 2.31255 1.33301 2.6662 1.33301H4.66636C5.02001 1.33301 5.35918 1.47349 5.60925 1.72356C5.85932 1.97363 5.9998 2.3128 5.9998 2.66645V4.66661C5.9998 4.87362 5.95161 5.07779 5.85903 5.26294C5.76645 5.4481 5.63204 5.60915 5.46643 5.73336L5.1544 5.96738C5.032 6.06084 4.94573 6.19379 4.91024 6.34364C4.87476 6.4935 4.89224 6.65102 4.95972 6.78944C5.87091 8.64017 7.36953 10.1369 9.2214 11.0458Z"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
+                  {/* Field 3: Phone Number (not shown for company signup) */}
+                  {activeRole !== "company" && (
+                    <div className="space-y-1">
+                      <label className="block text-xs sm:text-sm font-semibold text-[#1F2937]">
+                        Phone Number
+                      </label>
+                      <div className="flex items-center h-[42px] px-3.5 rounded-lg border border-[#DADADA] bg-[#F9FAFB] focus-within:border-[#4B9C93] focus-within:bg-white transition-all">
+                        <svg
+                          className="w-4 h-4 text-[#4A5565] shrink-0 opacity-80"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path
+                            d="M9.2214 11.0458C9.35909 11.109 9.51422 11.1235 9.66122 11.0867C9.80823 11.05 9.93834 10.9643 10.0301 10.8438L10.2668 10.5337C10.391 10.3681 10.5521 10.2337 10.7372 10.1411C10.9224 10.0486 11.1266 10.0004 11.3336 10.0004H13.3337C13.6874 10.0004 14.0265 10.1409 14.2766 10.3909C14.5267 10.641 14.6672 10.9802 14.6672 11.3338V13.334C14.6672 13.6876 14.5267 14.0268 14.2766 14.2769C14.0265 14.5269 13.6874 14.6674 13.3337 14.6674C10.1509 14.6674 7.09838 13.403 4.84776 11.1524C2.59715 8.90179 1.33276 5.8493 1.33276 2.66645C1.33276 2.3128 1.47325 1.97363 1.72332 1.72356C1.97339 1.47349 2.31255 1.33301 2.6662 1.33301H4.66636C5.02001 1.33301 5.35918 1.47349 5.60925 1.72356C5.85932 1.97363 5.9998 2.3128 5.9998 2.66645V4.66661C5.9998 4.87362 5.95161 5.07779 5.85903 5.26294C5.76645 5.4481 5.63204 5.60915 5.46643 5.73336L5.1544 5.96738C5.032 6.06084 4.94573 6.19379 4.91024 6.34364C4.87476 6.4935 4.89224 6.65102 4.95972 6.78944C5.87091 8.64017 7.36953 10.1369 9.2214 11.0458Z"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <input
+                          type="tel"
+                          required
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+91 98765 43210"
+                          className="w-full bg-transparent pl-2.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
                         />
-                      </svg>
-                      <input
-                        type="tel"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+91 98765 43210"
-                        className="w-full bg-transparent pl-2.5 text-xs sm:text-sm text-[#1F2937] placeholder:text-[#4A5565]/80 focus:outline-none"
-                      />
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {config.hasWebsite && (
                     <div className="space-y-1">
