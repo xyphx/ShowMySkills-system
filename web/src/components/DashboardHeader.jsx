@@ -132,9 +132,12 @@ export default function DashboardHeader({
     ? "student"
     : null;
   const userRole = getUserRole(user);
+  const companyName = userRole === "company"
+    ? user.companyProfile?.companyName?.trim() || user.name?.trim()
+    : null;
   const role = authResolved && !hasSession
     ? "guest"
-    : userRole || routeRole;
+    : routeRole === "company" ? "company" : userRole || routeRole;
 
   const displayTitle =
     title ||
@@ -143,7 +146,7 @@ export default function DashboardHeader({
       : role === "guest"
       ? "Explore Opportunities"
       : role === "company"
-      ? (user?.companyProfile?.companyName ? `Welcome back, ${user.companyProfile.companyName}` : (user?.name ? `Welcome back, ${user.name}` : "Welcome back"))
+      ? (companyName ? `Welcome back, ${companyName}` : "Welcome back")
       : role === "admin"
       ? "Admin Command Center"
       : role === "college"
