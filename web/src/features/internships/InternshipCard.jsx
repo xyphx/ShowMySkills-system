@@ -267,7 +267,7 @@ export default function InternshipCard({
 
   const handleOpenDetails = () => {
     if (isTopCard && internship?.id) {
-      router.push(`/student/internships/${internship.id}`);
+      router.push(`/internships/details?id=${encodeURIComponent(internship.id)}`);
     }
   };
 
