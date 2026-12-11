@@ -467,7 +467,7 @@ export default function StudentChatsPage() {
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col h-screen min-h-0 overflow-hidden relative">
         <DashboardHeader
           title="Chats"
-          subtitle="Direct peer-to-peer messaging with student creators and peers"
+          subtitle="Message peers and recruiters on the Free plan during beta"
         />
 
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
