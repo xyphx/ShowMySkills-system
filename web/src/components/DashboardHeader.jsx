@@ -21,6 +21,12 @@ import {
 import { useSidebar } from "@/context/SidebarContext";
 import { notificationService, authService, tokenStorage } from "@/services/apiClient";
 import { getUserRole, useAuth } from "@/hooks/useAuth";
+import { NotificationList } from "@/features/notifications/NotificationList.mjs";
+import {
+  markNotificationRead,
+  markNotificationsRead,
+  uniqueNotifications,
+} from "@/features/notifications/notificationUtils.mjs";
 
 export default function DashboardHeader({
   title,
@@ -74,7 +80,12 @@ export default function DashboardHeader({
 
   const handleMarkAllRead = () => {
     setNotifications((previous) => markNotificationsRead(previous));
-    notificationService.markRead();
+    notificationService.markRead().catch(() => {});
+  };
+
+  const handleMarkRead = (notificationId) => {
+    setNotifications((previous) => markNotificationRead(previous, notificationId));
+    notificationService.markRead(notificationId).catch(() => {});
   };
 
   // Handle role sign-out and session cleanup, redirecting to public landing page (/)
@@ -246,6 +257,15 @@ export default function DashboardHeader({
                       variant="popover"
                       onMarkRead={handleMarkRead}
                     />
+                  </div>
+                  <div className="pt-2 text-center border-t border-gray-100 mt-1">
+                    <Link
+                      href="/activity"
+                      onClick={() => setShowNotifications(false)}
+                      className="text-xs font-semibold text-[#4B9C93] hover:underline"
+                    >
+                      View all activity
+                    </Link>
                   </div>
                 </div>
               )}
@@ -469,7 +489,7 @@ export default function DashboardHeader({
 
                   <div className="pt-2 text-center border-t border-gray-100 mt-1">
                     <Link
-                      href="/student/chats"
+                      href="/activity"
                       onClick={() => setShowNotifications(false)}
                       className="text-xs font-semibold text-[#4B9C93] hover:underline"
                     >
