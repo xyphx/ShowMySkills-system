@@ -141,7 +141,7 @@ export function Signup({ role, config }) {
             </div>
 
             <button className="w-full flex items-center justify-center space-x-2 py-2.5 border border-slate-200 rounded-xl hover:bg-slate-50 transition text-sm font-medium text-slate-700">
-              <span>Sign in with Google</span>
+              <span>Continue with Google</span>
             </button>
           </div>
 

@@ -2200,7 +2200,7 @@ function SignupFormContent() {
                 />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Sign in with Google
+                Continue with Google
               </span>
             </button>
           </div>
