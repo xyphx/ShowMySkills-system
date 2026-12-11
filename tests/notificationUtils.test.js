@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "../web/node_modules/react/index.js";
-import { renderToStaticMarkup } from "../web/node_modules/react-dom/server.js";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   markNotificationsRead,
   markNotificationRead,

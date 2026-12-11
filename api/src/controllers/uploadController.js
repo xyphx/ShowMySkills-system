@@ -241,11 +241,15 @@ export const uploadController = {
       successMessage: 'Avatar deleted successfully',
     }),
 
-  // Upload candidate resume (PDF only, max 5MB); supports scope='application' to avoid mutating saved profile resume
   handleResumeUpload: async (req, res, next) => {
+    let newFileId = null;
+    let profileUrlPersisted = false;
+    let centralizedUpload = false;
     try {
-      if (!req.file) {
-        return res.status(400).json({ success: false, message: 'No resume document uploaded' });
+      if (!req.file) return res.status(400).json({ success: false, message: 'No resume document uploaded' });
+      if (!req.user?.id) {
+        await removeNewUpload(req.file.path);
+        return res.status(401).json({ success: false, message: 'Authentication is required to upload a resume' });
       }
 
       const fileValidation = validateResumeUploadMetadata(req.file);
@@ -490,8 +494,29 @@ export const uploadController = {
   // Upload certification proof document to centralized storage
   handleCertificateUpload: async (req, res, next) => {
     try {
-      if (!req.file) {
-        return res.status(400).json({ success: false, message: 'No certificate document uploaded' });
+      let reference;
+      let filename = 'resume';
+      if (req.user?.role === 'company') {
+        if (!/^[a-f\d]{24}$/i.test(String(req.query.applicationId || ''))) return res.sendStatus(404);
+        const application = await Application.findOne({ _id: req.query.applicationId, company: req.user.id })
+          .select('student candidateSnapshot')
+          .lean();
+        if (!application?.candidateSnapshot?.resumeUrl) return res.sendStatus(404);
+        reference = application.candidateSnapshot;
+        filename = `${reference.name || 'candidate'}-resume`;
+        if (!reference.resumeFileId && application.student) {
+          const currentProfile = await User.findById(application.student).select('resumeUrl resumeFileId').lean();
+          if (currentProfile?.resumeUrl === reference.resumeUrl) {
+            reference.resumeFileId = currentProfile.resumeFileId;
+          }
+        }
+      } else if (req.user?.role === 'student') {
+        const user = await User.findById(req.user.id).select('resumeUrl resumeFileId name').lean();
+        if (!user?.resumeUrl) return res.sendStatus(404);
+        reference = user;
+        filename = `${user.name || 'resume'}-resume`;
+      } else {
+        return res.sendStatus(403);
       }
 
       const validation = validateUploadedFile(req.file, 'certificate');

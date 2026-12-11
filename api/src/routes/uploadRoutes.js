@@ -13,6 +13,29 @@ import {
 } from '../services/uploadService.js';
 import { submissionRateLimiter } from '../middleware/security.js';
 
+const resumeUploadMiddleware = (req, res, next) => {
+  uploadResume.single('file')(req, res, (error) => {
+    if (!error) return next();
+
+    if (error.code?.startsWith('LIMIT_')) {
+      error.statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    } else if (error.message?.startsWith('Invalid document format.')) {
+      error.statusCode = 400;
+    }
+
+    next(error);
+  });
+};
+
+const avatarUploadMiddleware = (req, res, next) => {
+  uploadAvatar.single('file')(req, res, (error) => {
+    if (!error) return next();
+    if (error.code?.startsWith('LIMIT_')) error.statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    else if (error.message?.startsWith('Invalid file format.')) error.statusCode = 400;
+    next(error);
+  });
+};
+
 const router = Router();
 
 const requireRoles = (...allowedRoles) => (req, res, next) => {
@@ -110,7 +133,7 @@ const handleResumeUploadMiddleware = (req, res, next) => {
  *               file:
  *                 type: string
  *                 format: binary
- *                 description: PDF resume document up to 5MB
+ *                 description: Resume document (PDF, DOC, DOCX up to 10MB)
  *     responses:
  *       201:
  *         description: Resume uploaded successfully

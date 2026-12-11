@@ -226,6 +226,9 @@ export const applicationController = {
   // Company gets applications submitted for their postings
   getCompanyApplications: async (req, res, next) => {
     try {
+      if (!['company', 'admin'].includes(req.user.role)) {
+        return res.status(403).json({ success: false, message: 'Company access is required.' });
+      }
       const { status, search, role } = req.query;
       const filter = {};
 
@@ -253,12 +256,22 @@ export const applicationController = {
 
       const applications = await Application.find(filter)
         .populate('internship')
-        .populate('student', '-password')
+        .populate('student', '-password -resumeUrl -resumeFileId')
         .sort({ createdAt: -1 });
+
+      const safeApplications = applications.map((application) => {
+        const data = typeof application.toObject === 'function' ? application.toObject() : { ...application };
+        const snapshot = data.candidateSnapshot || {};
+        snapshot.resumeAvailable = Boolean(snapshot.resumeUrl);
+        delete snapshot.resumeUrl;
+        delete snapshot.resumeFileId;
+        data.candidateSnapshot = snapshot;
+        return data;
+      });
 
       res.json({
         success: true,
-        data: applications,
+        data: safeApplications,
       });
     } catch (error) {
       next(error);
@@ -307,10 +320,17 @@ export const applicationController = {
         });
       }
 
+      const safeApplication = typeof application.toObject === 'function' ? application.toObject() : { ...application };
+      if (safeApplication.candidateSnapshot) {
+        safeApplication.candidateSnapshot.resumeAvailable = Boolean(safeApplication.candidateSnapshot.resumeUrl);
+        delete safeApplication.candidateSnapshot.resumeUrl;
+        delete safeApplication.candidateSnapshot.resumeFileId;
+      }
+
       res.json({
         success: true,
         message: `Candidate status updated to ${application.status}`,
-        data: application,
+        data: safeApplication,
       });
     } catch (error) {
       next(error);

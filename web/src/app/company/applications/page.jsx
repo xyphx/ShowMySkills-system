@@ -170,6 +170,7 @@ function CompanyApplicationsContent() {
           return {
             ...app,
             id: app._id || app.id,
+             applicationId: app._id || app.id,
             internshipId: internId || "",
             name: candidateName,
             email: basic.email || snap.email || app.email || "",
@@ -878,14 +879,17 @@ function CompanyApplicationsContent() {
                   {selectedCandidate.resumeUrl && (
                     <div className="flex items-center gap-2">
                       <FileText className="w-4 h-4 text-[#4B9C93]" />
-                      <a
-                        href={selectedCandidate.resumeUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[#4B9C93] hover:underline font-semibold"
-                      >
-                        {selectedCandidate.resumeName || "View Submitted Resume"}
-                      </a>
+                      <button type="button" onClick={async () => {
+                        const blob = await uploadService.downloadResume("application-resume", selectedCandidate.applicationId);
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = selectedCandidate.resumeName || "candidate-resume.pdf";
+                        link.click();
+                        URL.revokeObjectURL(url);
+                      }} className="text-[#4B9C93] hover:underline font-semibold">
+                        {selectedCandidate.resumeName || "Download Submitted Resume"}
+                      </button>
                     </div>
                   )}
                   {selectedCandidate.githubUrl && (

@@ -43,7 +43,10 @@ test('Centralized Storage: Service initialization and configuration checks', () 
 });
 
 test('Centralized Storage: Validation checks on upload parameters', async () => {
-  const service = new StorageService();
+  const service = new StorageService({
+    productKey: 'xpk_test-key',
+    productSecret: 'xsec_test-secret',
+  });
 
   await assert.rejects(
     async () => {
