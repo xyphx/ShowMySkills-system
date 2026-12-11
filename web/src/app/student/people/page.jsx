@@ -27,7 +27,11 @@ import StudentRoleTag, {
 } from "@/components/StudentRoleTag";
 import { peopleService, apiRequest } from "@/services/apiClient";
 
-export default function StudentPeoplePage() {
+export default function StudentPeoplePage({
+  chatPath = "/student/chats",
+  title = "Community & Innovators",
+  subtitle = "Discover verified student engineers, contributors, and campus peers",
+}) {
   const [candidates, setCandidates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -155,8 +159,8 @@ export default function StudentPeoplePage() {
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col min-h-screen relative pb-12 w-full max-w-full overflow-x-hidden">
         {/* Top Header */}
         <DashboardHeader
-          title="Community & Innovators"
-          subtitle="Discover verified student engineers, contributors, and campus peers"
+          title={title}
+          subtitle={subtitle}
         />
 
         {/* Toast notification */}
@@ -492,7 +496,7 @@ export default function StudentPeoplePage() {
                       {/* Chat & View Portfolio Buttons */}
                       <div className="flex items-center gap-2 self-end sm:self-auto shrink-0 w-full sm:w-auto">
                         <Link
-                          href={`/student/chats?user=${candidate.id}&name=${encodeURIComponent(candidate.name)}`}
+                          href={`${chatPath}?user=${candidate.id}&name=${encodeURIComponent(candidate.name)}`}
                           className="flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs whitespace-nowrap"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
@@ -705,7 +709,7 @@ export default function StudentPeoplePage() {
                   <span>Share</span>
                 </button>
                 <Link
-                  href={`/student/chats?user=${selectedCandidate.id}&name=${encodeURIComponent(selectedCandidate.name)}`}
+                  href={`${chatPath}?user=${selectedCandidate.id}&name=${encodeURIComponent(selectedCandidate.name)}`}
                   className="px-5 py-2 bg-[#4B9C93] hover:bg-[#3d837b] text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
                 >
                   <MessageSquare className="w-4 h-4" />

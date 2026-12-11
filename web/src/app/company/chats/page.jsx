@@ -58,7 +58,24 @@ export default function CompanyChatsPage() {
         const targetUser = typeof window === "undefined"
           ? null
           : new URLSearchParams(window.location.search).get("user");
-        const selected = mapped.find((conversation) => conversation.receiverId === targetUser) || mapped[0] || null;
+        const targetName = typeof window === "undefined"
+          ? "Candidate"
+          : new URLSearchParams(window.location.search).get("name") || "Candidate";
+        const existing = mapped.find((conversation) => conversation.receiverId === targetUser);
+        const selected = targetUser
+          ? existing || {
+              id: `pending-${targetUser}`,
+              receiverId: targetUser,
+              name: targetName,
+              avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(targetName)}&background=4B9C93&color=fff&size=100`,
+              college: "",
+              role: "Student",
+              time: "",
+              lastMessage: "",
+              unread: 0,
+            }
+          : mapped[0] || null;
+        setConvList(existing || !targetUser ? mapped : [selected, ...mapped]);
         setActiveConv(selected);
         if (selected) loadMessages(selected.id).catch(() => {});
       }
@@ -81,7 +98,23 @@ export default function CompanyChatsPage() {
     setChatMessages((prev) => [...prev, newMsg]);
     setInputText("");
 
-    if (activeConv) await chatService.sendMessage(text, activeConv.receiverId, activeConv.id).catch(() => {});
+    if (activeConv) {
+      try {
+        const response = await chatService.sendMessage(
+          text,
+          activeConv.receiverId,
+          String(activeConv.id).startsWith("pending-") ? null : activeConv.id
+        );
+        const conversationId = response?.conversationId || response?.data?.conversationId;
+        if (conversationId && String(activeConv.id).startsWith("pending-")) {
+          const updated = { ...activeConv, id: String(conversationId) };
+          setConvList((previous) => previous.map((item) => item.id === activeConv.id ? updated : item));
+          setActiveConv(updated);
+        }
+      } catch {
+        // Keep the locally visible message when the backend is temporarily unavailable.
+      }
+    }
   };
 
   const handleSelectConversation = (conv) => {
