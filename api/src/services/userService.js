@@ -1023,7 +1023,7 @@ export const userService = {
     if (data.notificationPreferences !== undefined) {
       safeData.notificationPreferences = data.notificationPreferences;
     }
-    const allowedFields = [
+    const directFields = [
       'name',
       'headline',
       'bio',
@@ -1057,8 +1057,8 @@ export const userService = {
     const updateData = {};
     const fileIdsToDelete = new Set();
     for (const key of directFields) {
-      if (data[key] !== undefined) {
-        updateData[key] = typeof data[key] === 'string' && key === 'name' ? data[key].trim() : data[key];
+      if (safeData[key] !== undefined) {
+        updateData[key] = typeof safeData[key] === 'string' && key === 'name' ? safeData[key].trim() : safeData[key];
       }
     }
 
