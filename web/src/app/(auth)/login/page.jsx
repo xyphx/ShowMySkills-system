@@ -107,7 +107,10 @@ function LoginFormContent() {
         setLoading(false);
         return;
       }
-      if (getUserRole(res?.data) === "student" && !res?.data?.collegeIdVerified) {
+      if (
+        getUserRole(res?.data) === "student" &&
+        res?.data?.studentVerificationStatus !== "approved"
+      ) {
         markLoginVerificationReminderPending(
           typeof sessionStorage !== "undefined" ? sessionStorage : null
         );

@@ -67,7 +67,9 @@ const makeForm = (user) => {
 const cleanRows = (items, field) => items.filter((item) => item[field]?.trim());
 
 export default function ProfileEditor({ user, onClose, onSaved, onResumeUploaded }) {
-  const isGraduationYearLocked = Boolean(user.graduationYearVerified || user.collegeIdVerified);
+  const isGraduationYearLocked = Boolean(
+    user.graduationYearVerified || user.studentVerificationStatus === "approved"
+  );
   const [form, setForm] = useState(() => makeForm(user));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");

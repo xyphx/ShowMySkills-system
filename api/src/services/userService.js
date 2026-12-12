@@ -29,8 +29,7 @@ const SAFE_USER_SELECT = '-password -emailVerificationOtp -emailVerificationOtpE
 const AUTHENTICATED_PROFILE_FIELDS = [
   'name email phone role roleTag displayOrder headline bio dob location profileIcon',
   'college course branch graduationYear graduationYearVerified graduationYearVerifiedAt experienceLevel',
-  'collegeId collegeIdVerified collegeIdVerifiedAt studentVerificationStatus pendingVerificationActionCount',
-  'collegeIdDocument collegeIdDocumentFileId',
+  'studentVerificationStatus pendingVerificationActionCount',
   'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
   'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
   'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',

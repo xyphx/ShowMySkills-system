@@ -203,26 +203,40 @@ test('Student verification approved & rejected + duplicate status check', async 
   const origVerifUpdate = VerificationRequest.findByIdAndUpdate;
   const origUserFindById = User.findById;
   const origUserUpdate = User.findByIdAndUpdate;
+  const origNotificationCreate = Notification.create;
 
   t.after(() => {
     VerificationRequest.findById = origVerifFindById;
     VerificationRequest.findByIdAndUpdate = origVerifUpdate;
     User.findById = origUserFindById;
     User.findByIdAndUpdate = origUserUpdate;
+    Notification.create = origNotificationCreate;
     setResendClient(null);
     clearEmailIdempotencyCache();
   });
 
   let currentStatus = 'pending';
-  VerificationRequest.findById = () => ({
-    select: async () => ({ _id: 'ver-1', status: currentStatus }),
+  Notification.create = async () => ({});
+  const studentId = '507f1f77bcf86cd799439011';
+  const makeVerificationRequest = (id, status) => ({
+    _id: id,
+    user: { _id: studentId, name: 'Kabir', email: 'kabir@example.com' },
+    role: 'student',
+    graduationYear: 2028,
+    status,
   });
-  VerificationRequest.findByIdAndUpdate = async (id, update) => {
+  VerificationRequest.findById = (id) => ({
+    select: async () => ({ _id: id, status: currentStatus }),
+    populate: async () => makeVerificationRequest(id, currentStatus),
+  });
+  VerificationRequest.findByIdAndUpdate = (id, update) => {
     currentStatus = update.$set.status;
-    return { _id: id, user: 'stu-1', status: currentStatus };
+    return {
+      populate: async () => makeVerificationRequest(id, currentStatus),
+    };
   };
   User.findById = () => ({
-    select: async () => ({ _id: 'stu-1', name: 'Kabir', email: 'kabir@example.com' }),
+    select: async () => ({ _id: studentId, name: 'Kabir', email: 'kabir@example.com' }),
   });
   User.findByIdAndUpdate = async () => ({ _id: 'stu-1' });
 

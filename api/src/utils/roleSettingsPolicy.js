@@ -386,6 +386,9 @@ export function sanitizeUserForClient(userDoc, { includeSessionCount = false } =
   delete obj.emailVerificationOtpExpires;
   delete obj.passwordResetOtp;
   delete obj.passwordResetOtpExpires;
+  delete obj.collegeId;
+  delete obj.collegeIdVerified;
+  delete obj.collegeIdVerifiedAt;
   delete obj.collegeIdDocument;
   delete obj.collegeIdDocumentFileId;
 

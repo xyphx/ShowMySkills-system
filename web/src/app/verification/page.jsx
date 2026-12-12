@@ -133,12 +133,14 @@ export default function VerificationPage() {
   const status =
     statusInfo?.status ||
     user?.studentVerificationStatus ||
-    (user?.collegeIdVerified ? "approved" : "not_submitted");
+    "not_submitted";
   const latestRequest = statusInfo?.latestRequest || null;
   const eligibility = statusInfo?.eligibility || user?.studentEligibility || null;
   const canResubmit =
     statusInfo?.canResubmit ?? canStudentSubmitVerification(status, latestRequest);
-  const isGradYearLocked = Boolean(user?.graduationYearVerified || user?.collegeIdVerified);
+  const isGradYearLocked = Boolean(
+    user?.graduationYearVerified || status === "approved"
+  );
   const statusMeta = getVerificationStatusMeta(status);
   const selectionSummary = validateStudentIdSelection(selectedFiles);
   const submittedDetails = getSubmittedVerificationDetails(latestRequest);

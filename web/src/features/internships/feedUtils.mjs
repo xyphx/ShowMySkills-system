@@ -216,7 +216,7 @@ export function deriveStudentEligibilityFromUser(user, referenceDate = new Date(
   }
 
   const rawStatus = String(user.studentVerificationStatus || "").trim().toLowerCase();
-  const isApproved = Boolean(user.collegeIdVerified || rawStatus === "approved");
+  const isApproved = rawStatus === "approved";
   const verificationStatus = isApproved ? "approved" : rawStatus || "not_submitted";
   const parsedGradYear = Number(user.graduationYear);
   const hasGradYear =

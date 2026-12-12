@@ -303,9 +303,11 @@ export default function SettingsPage() {
       }
       if (detectedRole === "student") {
         setHasExistingCollegeIdDoc(Boolean(user.hasCollegeIdDocument));
-        setGraduationYearVerified(Boolean(user.graduationYearVerified || user.collegeIdVerified));
+        setGraduationYearVerified(
+          Boolean(user.graduationYearVerified || user.studentVerificationStatus === "approved")
+        );
         setVerificationStatus(
-          user.studentVerificationStatus || (user.collegeIdVerified ? "approved" : "not_submitted")
+          user.studentVerificationStatus || "not_submitted"
         );
         verificationService
           .getMyStatus()
