@@ -51,6 +51,7 @@ export default function VerificationPage() {
 
   const [institution, setInstitution] = useState("");
   const [department, setDepartment] = useState("");
+  const [collegeIdCode, setCollegeIdCode] = useState("");
   const [graduationYear, setGraduationYear] = useState("");
   const [notes, setNotes] = useState("");
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -71,6 +72,7 @@ export default function VerificationPage() {
       setUser(currentUser);
       setInstitution((prev) => prev || currentUser.college || "");
       setDepartment((prev) => prev || currentUser.branch || currentUser.course || "");
+      setCollegeIdCode((prev) => prev || currentUser.collegeId || "");
       setGraduationYear((prev) =>
         prev || (currentUser.graduationYear ? String(currentUser.graduationYear) : "")
       );
@@ -82,6 +84,7 @@ export default function VerificationPage() {
       if (latest) {
         setInstitution((prev) => prev || latest.institution || "");
         setDepartment((prev) => prev || latest.department || "");
+        setCollegeIdCode((prev) => prev || latest.collegeIdCode || "");
         if (latest.graduationYear) {
           setGraduationYear((prev) => prev || String(latest.graduationYear));
         }
@@ -143,10 +146,6 @@ export default function VerificationPage() {
     latestRequest,
     statusInfo?.latestAdminMessage || null
   );
-  const holdReason =
-    typeof latestRequest?.holdReason === "string" ? latestRequest.holdReason.trim() : "";
-  const rejectionReason =
-    typeof latestRequest?.rejectionReason === "string" ? latestRequest.rejectionReason.trim() : "";
 
   const handleChooseFiles = (fileList) => {
     setError("");
@@ -270,6 +269,7 @@ export default function VerificationPage() {
       formData.append("type", "College ID Document");
       formData.append("institution", institution.trim());
       formData.append("department", department.trim());
+      formData.append("collegeIdCode", collegeIdCode.trim());
       if (!isGradYearLocked && parsedYear !== null) {
         formData.append("graduationYear", String(parsedYear));
       }
@@ -432,7 +432,7 @@ export default function VerificationPage() {
                     </dl>
                   )}
 
-                  {status === "rejected" && (adminMessage?.message || rejectionReason) ? (
+                  {status === "rejected" && adminMessage?.message ? (
                     <div
                       data-testid="verification-admin-message"
                       role="alert"
@@ -449,17 +449,9 @@ export default function VerificationPage() {
                           </span>
                         )}
                       </div>
-                      {adminMessage?.message && (
-                        <p className="text-xs sm:text-sm font-medium leading-relaxed">
-                          {adminMessage.message}
-                        </p>
-                      )}
-                      {rejectionReason && rejectionReason !== adminMessage?.message && (
-                        <p className="text-xs sm:text-sm leading-relaxed">
-                          <strong className="font-semibold">What to update:</strong>{" "}
-                          {rejectionReason}
-                        </p>
-                      )}
+                      <p className="text-xs sm:text-sm font-medium leading-relaxed">
+                        {adminMessage.message}
+                      </p>
                     </div>
                   ) : adminMessage?.message ? (
                     <div
@@ -483,14 +475,6 @@ export default function VerificationPage() {
                       </p>
                     </div>
                   ) : null}
-
-                  {status === "on_hold" &&
-                    holdReason &&
-                    holdReason !== adminMessage?.message && (
-                      <p className="text-xs text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2">
-                        <strong>Hold reason:</strong> {holdReason}
-                      </p>
-                    )}
                 </section>
 
                 {/* Submission / Resubmission Form */}
@@ -536,6 +520,22 @@ export default function VerificationPage() {
                         </div>
 
                         <div>
+                          <label htmlFor="verify-college-id-code" className="block text-xs font-semibold text-gray-700 mb-1.5">
+                            College ID Roll Number / Code (Optional)
+                          </label>
+                          <input
+                            id="verify-college-id-code"
+                            data-testid="verify-college-id-code"
+                            type="text"
+                            maxLength={80}
+                            value={collegeIdCode}
+                            onChange={(e) => setCollegeIdCode(e.target.value)}
+                            className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-gray-900 focus:border-[#4B9C93] focus:outline-none"
+                            placeholder="e.g. UNI-2022-CS-042"
+                          />
+                        </div>
+
+                        <div>
                           <label htmlFor="verify-grad-year" className="block text-xs font-semibold text-gray-700 mb-1.5">
                             Graduation Year
                           </label>
@@ -559,7 +559,7 @@ export default function VerificationPage() {
                           )}
                         </div>
 
-                        <div>
+                        <div className="sm:col-span-2">
                           <label htmlFor="verify-notes" className="block text-xs font-semibold text-gray-700 mb-1.5">
                             Additional Note (Optional)
                           </label>

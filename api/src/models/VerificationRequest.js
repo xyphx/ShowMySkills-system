@@ -40,6 +40,14 @@ const auditHistoryEntrySchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    internalNote: {
+      type: String,
+      default: '',
+    },
+    isInternal: {
+      type: Boolean,
+      default: false,
+    },
     timestamp: {
       type: Date,
       default: Date.now,
@@ -117,6 +125,12 @@ const verificationRequestSchema = new mongoose.Schema(
     },
     department: {
       type: String,
+      default: '',
+    },
+    collegeIdCode: {
+      type: String,
+      trim: true,
+      maxlength: 80,
       default: '',
     },
     studentSuppliedGraduationYear: {

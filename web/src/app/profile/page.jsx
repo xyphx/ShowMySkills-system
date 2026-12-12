@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import ProfileHeader from "@/features/profile/ProfileHeader";
@@ -10,7 +11,6 @@ import ReputationCard from "@/features/profile/ReputationCard";
 import AboutCard from "@/features/profile/AboutCard";
 import SkillsCard from "@/features/profile/SkillsCard";
 import ProjectsCard from "@/features/profile/ProjectsCard";
-import ProfileEditor from "@/features/profile/ProfileEditor";
 import { formatProfileData, getMissingStudentProfileFields } from "@/features/profile/profileUtils.mjs";
 import { authService, uploadService } from "@/services/apiClient";
 
@@ -18,15 +18,14 @@ import { authService, uploadService } from "@/services/apiClient";
  * StudentProfilePage — Fetches live student profile from MongoDB via API.
  */
 export default function StudentProfilePage() {
+  const router = useRouter();
   const [data, setData] = useState(null);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [editorOpen, setEditorOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState("");
   const [resumeBusy, setResumeBusy] = useState(false);
   const [pageError, setPageError] = useState("");
-  const [pageNotice, setPageNotice] = useState("");
 
   const loadProfile = useCallback(async () => {
     const currentUser = await authService.getCurrentUser();
@@ -48,35 +47,10 @@ export default function StudentProfilePage() {
     };
   }, [loadProfile]);
 
-  const saveProfile = async (payload) => {
+  const goToProfileSettings = useCallback(() => {
     setPageError("");
-    const response = await authService.updateCurrentUser(payload);
-    if (!response?.success || !response.data) {
-      throw new Error(response?.message || "Your profile could not be saved.");
-    }
-    setUser(response.data);
-    setData(formatProfileData(response.data));
-    setPageNotice("Profile changes saved successfully.");
-    return true;
-  };
-
-  const openProfileEditor = useCallback(() => {
-    setPageError("");
-    setEditorOpen(true);
-  }, []);
-
-  const applyResumeUpload = (resumeData) => {
-    const updated = {
-      ...user,
-      resumeUrl: resumeData.resumeUrl || resumeData.url || user.resumeUrl,
-      resumeFileId: resumeData.fileId || user.resumeFileId,
-      ...(resumeData.completionPercentage !== undefined
-        ? { completionPercentage: resumeData.completionPercentage }
-        : {}),
-    };
-    setUser(updated);
-    setData(formatProfileData(updated));
-  };
+    router.push("/settings");
+  }, [router]);
 
   const uploadAvatar = async (file) => {
     if (!file) return;
@@ -91,7 +65,6 @@ export default function StudentProfilePage() {
     }
     setAvatarBusy(true);
     setPageError("");
-    setPageNotice("");
     setAvatarFeedback("Uploading profile photo…");
     try {
       const response = await uploadService.uploadAvatar(file);
@@ -119,7 +92,6 @@ export default function StudentProfilePage() {
     }
     setResumeBusy(true);
     setPageError("");
-    setPageNotice("");
     try {
       const blob = await uploadService.downloadResume(user.resumeUrl);
       const objectUrl = URL.createObjectURL(blob);
@@ -154,7 +126,6 @@ export default function StudentProfilePage() {
         <main className="flex-1 overflow-y-auto px-6 sm:px-8 py-6">
           <div className="max-w-[900px] mx-auto space-y-5">
             {pageError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{pageError}</p>}
-            {pageNotice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{pageNotice}</p>}
             {loading ? (
               <div className="space-y-4">
                 <div className="h-44 bg-white rounded-2xl animate-pulse border border-gray-100" />
@@ -166,8 +137,8 @@ export default function StudentProfilePage() {
                 {/* Profile Identity Card */}
                 <ProfileHeader
                   data={data}
-                  onEdit={openProfileEditor}
-                  onUploadResume={openProfileEditor}
+                  onEdit={goToProfileSettings}
+                  onUploadResume={goToProfileSettings}
                   onDownloadResume={downloadResume}
                   downloadingResume={resumeBusy}
                   onAvatarFile={uploadAvatar}
@@ -179,7 +150,7 @@ export default function StudentProfilePage() {
                 <CompletionBanner
                   percentage={data.completionPercentage}
                   missingFields={missingFields}
-                  onComplete={openProfileEditor}
+                  onComplete={goToProfileSettings}
                   verificationStatus={data.studentVerificationStatus}
                   isIdentityVerified={data.isIdentityVerified}
                 />
@@ -220,14 +191,6 @@ export default function StudentProfilePage() {
           </div>
         </main>
       </div>
-      {editorOpen && user && (
-        <ProfileEditor
-          user={user}
-          onClose={() => setEditorOpen(false)}
-          onSaved={saveProfile}
-          onResumeUploaded={applyResumeUpload}
-        />
-      )}
     </div>
   );
 }

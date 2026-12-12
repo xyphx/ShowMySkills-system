@@ -40,6 +40,7 @@ import {
   markLoginVerificationReminderPending,
   mergeStudentIdFileSelection,
   sortVerificationRequestsFifo,
+  validateAdminActionDialog,
   validateStudentIdFile,
   validateStudentIdSelection,
 } from '../web/src/features/verification/verificationUtils.mjs';
@@ -302,7 +303,7 @@ test('FIFO Ordering, Held Requests, Staged Batch Save, Notifications & Graduatio
     ['2', '3', '1']
   );
 
-  // Staged validation requires graduation year before approving a student
+  // Staged validation requires graduation year & non-empty message before approving a student, and internalNote for Hold
   const studentReqMissingYear = {
     id: 'r1',
     role: 'student',
@@ -312,9 +313,21 @@ test('FIFO Ordering, Held Requests, Staged Batch Save, Notifications & Graduatio
   assert.equal(isDraftDecisionValid(studentReqMissingYear, { status: 'approved' }), false);
   assert.equal(
     isDraftDecisionValid(studentReqMissingYear, { status: 'approved', graduationYear: '2027' }),
+    false
+  );
+  assert.equal(
+    isDraftDecisionValid(studentReqMissingYear, {
+      status: 'approved',
+      graduationYear: '2027',
+      message: 'Verified cleanly!',
+    }),
     true
   );
-  assert.equal(isDraftDecisionValid(studentReqMissingYear, { status: 'on_hold' }), true);
+  assert.equal(isDraftDecisionValid(studentReqMissingYear, { status: 'on_hold' }), false);
+  assert.equal(
+    isDraftDecisionValid(studentReqMissingYear, { status: 'on_hold', internalNote: 'Checking registrar' }),
+    true
+  );
   assert.equal(isDraftDecisionValid(studentReqMissingYear, { message: 'Upload clearer image' }), true);
 
   const batchPayload = buildStagedBatchPayload([studentReqMissingYear], {
@@ -397,15 +410,38 @@ test('FIFO Ordering, Held Requests, Staged Batch Save, Notifications & Graduatio
   assert.equal(failBatchRes.statusCode, 400);
   assert.equal(Object.keys(updatedReqs).length, 0);
 
-  // Batch save with confirmed gradYear approval + on_hold + student notification message
+  // Attempting batch approve without student notification message fails cleanly without mutating DB
+  const failNoMsgRes = createMockRes();
+  await adminController.batchReviewVerifications(
+    {
+      user: { id: adminId, role: 'admin' },
+      body: { decisions: [{ id: reqId1, status: 'approved', graduationYear: 2028 }] },
+    },
+    failNoMsgRes,
+    () => {}
+  );
+  assert.equal(failNoMsgRes.statusCode, 400);
+  assert.equal(Object.keys(updatedReqs).length, 0);
+
+  // Batch save with confirmed gradYear + approval message + on_hold internalNote & student notification message
   const okBatchRes = createMockRes();
   await adminController.batchReviewVerifications(
     {
       user: { id: adminId, role: 'admin' },
       body: {
         decisions: [
-          { id: reqId1, status: 'approved', graduationYear: 2028 },
-          { id: reqId2, status: 'on_hold', holdReason: 'ID glare detected', message: 'Please upload a clearer photo.' },
+          {
+            id: reqId1,
+            status: 'approved',
+            graduationYear: 2028,
+            message: 'Welcome! Your student profile is verified.',
+          },
+          {
+            id: reqId2,
+            status: 'on_hold',
+            internalNote: 'ID glare detected',
+            message: 'Please upload a clearer photo.',
+          },
         ],
       },
     },
@@ -1417,7 +1453,8 @@ test('Student status card: omits ID preview buttons, shows non-empty submitted d
   );
   assert.equal(
     rejectedStatusRes.body.data.latestRequest.rejectionReason,
-    'Photo is blurry around roll number.'
+    '',
+    'Internal rejectionReason must stay admin-only and never leak to student endpoints'
   );
   assert.equal(rejectedStatusRes.body.data.latestRequest.docFileId, undefined);
   assert.equal(rejectedStatusRes.body.data.latestRequest.docUrl, undefined);
@@ -1441,4 +1478,301 @@ test('Student status card: omits ID preview buttons, shows non-empty submitted d
   assert(statusCardSlice.includes('data-testid="verification-admin-message"'));
   assert(statusCardSlice.includes('Message from the verification team'));
   assert(statusCardSlice.includes('role="alert"'));
+});
+
+test('Roll number optional submission, Hold/Reject dialog validation, admin-only internal notes & staged saving', async (t) => {
+  // 1. Optional collegeIdCode appears in submitted details only when non-empty
+  assert.deepEqual(
+    getSubmittedVerificationDetails({
+      institution: 'MIT',
+      department: 'CSE',
+      collegeIdCode: '  ',
+      graduationYear: 2027,
+    }),
+    [
+      { key: 'institution', label: 'College / University', value: 'MIT' },
+      { key: 'department', label: 'Department / Branch', value: 'CSE' },
+      { key: 'graduationYear', label: 'Graduation Year', value: '2027', isGradYear: true },
+    ]
+  );
+
+  assert.deepEqual(
+    getSubmittedVerificationDetails({
+      institution: 'MIT',
+      collegeIdCode: 'ROLL-2027-042',
+    }),
+    [
+      { key: 'institution', label: 'College / University', value: 'MIT' },
+      { key: 'collegeIdCode', label: 'College ID Roll Number / Code', value: 'ROLL-2027-042' },
+    ]
+  );
+
+  // 2. Hold/Reject confirmation dialog validation rules
+  assert.equal(
+    validateAdminActionDialog({ action: 'on_hold', studentMessage: '', internalNote: '   ' }).valid,
+    false,
+    'Hold must require an Internal Admin Note'
+  );
+  assert.equal(
+    validateAdminActionDialog({
+      action: 'on_hold',
+      studentMessage: '   ',
+      internalNote: 'Verify college stamp against roster',
+    }).valid,
+    true,
+    'Hold must allow blank student-facing Message to Student'
+  );
+  assert.equal(
+    validateAdminActionDialog({
+      action: 'rejected',
+      studentMessage: '',
+      internalNote: 'Name mismatch on back',
+    }).valid,
+    false,
+    'Reject must require student-facing Message to Student'
+  );
+  assert.equal(
+    validateAdminActionDialog({
+      action: 'rejected',
+      studentMessage: 'Back side photo is missing.',
+      internalNote: '',
+    }).valid,
+    false,
+    'Reject must require Internal Admin Note'
+  );
+  assert.equal(
+    validateAdminActionDialog({
+      action: 'rejected',
+      studentMessage: 'Please upload a clearer photo of your ID.',
+      internalNote: 'Blurry DOB and hologram check failed',
+    }).valid,
+    true
+  );
+
+  // 3. End-to-end backend: optional collegeIdCode on submit & internalNote isolation vs studentMessage delivery
+  const stuId = new mongoose.Types.ObjectId().toString();
+  const reqId = new mongoose.Types.ObjectId().toString();
+  const adminId = new mongoose.Types.ObjectId().toString();
+
+  const origUserFindById = User.findById;
+  const origUserUpdate = User.findByIdAndUpdate;
+  const origVerFindOne = VerificationRequest.findOne;
+  const origVerCreate = VerificationRequest.create;
+  const origVerFind = VerificationRequest.find;
+  const origVerUpdate = VerificationRequest.findByIdAndUpdate;
+  const origNotifCreate = Notification.create;
+  const origUpload = storageService.uploadFile;
+
+  const createdPayloads = [];
+  const notifications = [];
+  let savedReqDoc = null;
+
+  User.findById = async () => ({
+    _id: stuId,
+    role: 'student',
+    college: 'NIT',
+    branch: 'CSE',
+    graduationYear: 2027,
+    studentVerificationStatus: 'not_submitted',
+  });
+  User.findByIdAndUpdate = async () => ({ _id: stuId });
+  VerificationRequest.findOne = () => makeQueryChain(null);
+  VerificationRequest.create = async (payload) => {
+    createdPayloads.push(payload);
+    savedReqDoc = { _id: reqId, ...payload };
+    return savedReqDoc;
+  };
+  storageService.uploadFile = async ({ originalName, mimeType }) => ({
+    fileId: 'file-roll-1',
+    url: 'https://private.storage/roll-1',
+    originalName,
+    mimeType,
+    sizeBytes: 512,
+  });
+
+  t.after(() => {
+    User.findById = origUserFindById;
+    User.findByIdAndUpdate = origUserUpdate;
+    VerificationRequest.findOne = origVerFindOne;
+    VerificationRequest.create = origVerCreate;
+    VerificationRequest.find = origVerFind;
+    VerificationRequest.findByIdAndUpdate = origVerUpdate;
+    Notification.create = origNotifCreate;
+    storageService.uploadFile = origUpload;
+  });
+
+  // Blank roll number allowed cleanly without blocking submission
+  const blankRollRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: stuId, role: 'student' },
+      body: { institution: 'NIT', collegeIdCode: '   ' },
+      files: {
+        files: [{ originalname: 'id.jpg', mimetype: 'image/jpeg', size: 512, buffer: Buffer.from('jpg') }],
+      },
+    },
+    blankRollRes,
+    (err) => { throw err; }
+  );
+  assert.equal(blankRollRes.statusCode, 201);
+  assert.equal(blankRollRes.body.data.collegeIdCode, '');
+
+  // Populated roll number stored & returned
+  const rollRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: stuId, role: 'student' },
+      body: { institution: 'NIT', collegeIdCode: 'NIT-2027-CS-88' },
+      files: {
+        files: [{ originalname: 'id2.jpg', mimetype: 'image/jpeg', size: 512, buffer: Buffer.from('jpg') }],
+      },
+    },
+    rollRes,
+    (err) => { throw err; }
+  );
+  assert.equal(rollRes.statusCode, 201);
+  assert.equal(createdPayloads[1].collegeIdCode, 'NIT-2027-CS-88');
+  assert.equal(rollRes.body.data.collegeIdCode, 'NIT-2027-CS-88');
+
+  // Batch Hold with blank student message & internalNote keeps internal note private from Notification
+  VerificationRequest.find = () =>
+    makeQueryChain([
+      {
+        _id: reqId,
+        role: 'student',
+        status: 'pending',
+        graduationYear: 2027,
+        collegeIdCode: 'NIT-2027-CS-88',
+        user: { _id: stuId, name: 'Test Student', role: 'student', graduationYear: 2027 },
+      },
+    ]);
+  let lastBatchUpdate = null;
+  VerificationRequest.findByIdAndUpdate = (id, update) => {
+    lastBatchUpdate = update;
+    return makeQueryChain({
+      _id: id,
+      role: 'student',
+      status: update.$set.status,
+      graduationYear: 2027,
+      collegeIdCode: 'NIT-2027-CS-88',
+      holdReason: update.$set.holdReason || '',
+      rejectionReason: update.$set.rejectionReason || '',
+      latestAdminMessage: update.$set.latestAdminMessage || '',
+      auditHistory: update.$push?.auditHistory?.$each || [],
+      docFileId: 'file-roll-1',
+      docUrl: 'https://private.storage/roll-1',
+      user: { _id: stuId, name: 'Test Student', role: 'student', collegeId: 'NIT-2027-CS-88' },
+    });
+  };
+  Notification.create = async (payload) => {
+    notifications.push(payload);
+    return payload;
+  };
+
+  const holdBatchRes = createMockRes();
+  await adminController.batchReviewVerifications(
+    {
+      user: { id: adminId, role: 'admin' },
+      body: {
+        decisions: [
+          {
+            id: reqId,
+            status: 'on_hold',
+            internalNote: 'CONFIDENTIAL_ADMIN_HOLD_CHECK',
+            message: '',
+          },
+        ],
+      },
+    },
+    holdBatchRes,
+    (err) => { throw err; }
+  );
+  assert.equal(holdBatchRes.statusCode, 200);
+  assert.equal(lastBatchUpdate.$set.holdReason, 'CONFIDENTIAL_ADMIN_HOLD_CHECK');
+  // Student notification uses generic hold message and does NOT contain CONFIDENTIAL_ADMIN_HOLD_CHECK
+  assert.equal(notifications.length, 1);
+  assert(!notifications[0].desc.includes('CONFIDENTIAL_ADMIN_HOLD_CHECK'));
+
+  // Student-sanitized payload hides holdReason, internalNote, docUrl, docFileId while admin sees internalNote & holdReason
+  const heldDocSnapshot = {
+    _id: reqId,
+    role: 'student',
+    type: 'College ID Document',
+    status: 'on_hold',
+    collegeIdCode: 'NIT-2027-CS-88',
+    holdReason: 'CONFIDENTIAL_ADMIN_HOLD_CHECK',
+    rejectionReason: 'CONFIDENTIAL_ADMIN_REJECT_CHECK',
+    docFileId: 'file-roll-1',
+    docUrl: 'https://private.storage/roll-1',
+    auditHistory: [
+      {
+        action: 'on_hold',
+        actorRole: 'admin',
+        note: 'CONFIDENTIAL_ADMIN_HOLD_CHECK',
+        internalNote: 'CONFIDENTIAL_ADMIN_HOLD_CHECK',
+        isInternal: true,
+      },
+      {
+        action: 'message_sent',
+        actorRole: 'admin',
+        note: 'Public verification team message.',
+        isInternal: false,
+      },
+    ],
+  };
+
+  const studentView = sanitizeVerificationRequest(heldDocSnapshot, { viewerRole: 'student' });
+  assert.equal(studentView.collegeIdCode, 'NIT-2027-CS-88');
+  assert.equal(studentView.holdReason, '');
+  assert.equal(studentView.rejectionReason, '');
+  assert.equal(studentView.latestInternalNote, '');
+  assert.equal(studentView.docFileId, undefined);
+  assert.equal(studentView.docUrl, undefined);
+  assert.equal(studentView.auditHistory[0].internalNote, undefined);
+  assert(!studentView.auditHistory[0].note.includes('CONFIDENTIAL_ADMIN_HOLD_CHECK'));
+  assert.equal(studentView.latestAdminMessage.message, 'Public verification team message.');
+
+  const adminView = sanitizeVerificationRequest(heldDocSnapshot, { viewerRole: 'admin' });
+  assert.equal(adminView.holdReason, 'CONFIDENTIAL_ADMIN_HOLD_CHECK');
+  assert.equal(adminView.latestInternalNote, 'CONFIDENTIAL_ADMIN_HOLD_CHECK');
+  assert.equal(adminView.docFileId, undefined);
+  assert.equal(adminView.docUrl, undefined);
+
+  // Batch reject rejects without BOTH message and internalNote
+  const failRejectMissingMsgRes = createMockRes();
+  await adminController.batchReviewVerifications(
+    {
+      user: { id: adminId, role: 'admin' },
+      body: {
+        decisions: [{ id: reqId, status: 'rejected', internalNote: 'Admin only note', message: '  ' }],
+      },
+    },
+    failRejectMissingMsgRes,
+    () => {}
+  );
+  assert.equal(failRejectMissingMsgRes.statusCode, 400);
+
+  // 4. Student form & Admin review UI contracts
+  const verificationPageSource = await fs.readFile(
+    new URL('../web/src/app/verification/page.jsx', import.meta.url),
+    'utf-8'
+  );
+  const adminPageSource = await fs.readFile(
+    new URL('../web/src/app/admin/verifications/page.jsx', import.meta.url),
+    'utf-8'
+  );
+
+  assert(verificationPageSource.includes('College ID Roll Number / Code (Optional)'));
+  assert(verificationPageSource.includes('formData.append("collegeIdCode", collegeIdCode.trim())'));
+
+  assert(!adminPageSource.includes('Hold Reason / Rejection Note'));
+  assert(adminPageSource.includes('College ID Roll Number / Code:'));
+  assert(adminPageSource.includes('data-testid="review-message-to-student"'));
+  assert(adminPageSource.includes('disabled={(isStudent && parsedGradYear === null) || !effective.message.trim()}'));
+  assert(adminPageSource.includes('data-testid="hold-reject-confirm-dialog"'));
+  assert(adminPageSource.includes('data-testid="dialog-student-message"'));
+  assert(adminPageSource.includes('data-testid="dialog-internal-note"'));
+  assert(adminPageSource.includes('Confirm Hold'));
+  assert(adminPageSource.includes('Confirm Reject / Changes'));
+  assert(adminPageSource.includes('data-testid="sticky-save-approve-bar"'));
 });

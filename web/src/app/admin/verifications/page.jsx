@@ -26,6 +26,7 @@ import {
   isDraftDecisionValid,
   parseValidGraduationYear,
   sortVerificationRequestsFifo,
+  validateAdminActionDialog,
 } from "@/features/verification/verificationUtils.mjs";
 
 function normalizeVerificationItem(raw) {
@@ -46,7 +47,9 @@ function normalizeVerificationItem(raw) {
     department: raw.department || userObj?.branch || userObj?.course || "",
     headline: userObj?.headline || "",
     location: userObj?.location || "",
-    collegeId: userObj?.collegeId || "",
+    collegeId: userObj?.collegeId || raw.collegeIdCode || "",
+    collegeIdCode: raw.collegeIdCode || userObj?.collegeId || "",
+    latestInternalNote: raw.latestInternalNote || "",
     graduationYear: raw.graduationYear ?? raw.confirmedGraduationYear ?? userObj?.graduationYear ?? null,
     studentSuppliedGraduationYear: suppliedYear,
     confirmedGraduationYear: raw.confirmedGraduationYear ?? null,
@@ -107,9 +110,10 @@ export default function AdminVerificationsPage() {
   const [docPreviewLoading, setDocPreviewLoading] = useState(false);
   const [docPreviewError, setDocPreviewError] = useState("");
 
-  // Message composer target (inline inside review modal or quick popup)
+  // Message composer target & Hold/Reject confirmation dialog
   const [messageModalId, setMessageModalId] = useState(null);
   const [messageDraftText, setMessageDraftText] = useState("");
+  const [actionDialog, setActionDialog] = useState(null); // { id, action, applicantName, studentMessage, internalNote, error }
 
   const fetchVerifications = useCallback(async () => {
     const res = await adminService.getVerifications({});
@@ -220,19 +224,76 @@ export default function AdminVerificationsPage() {
       graduationYear: effectiveGradYear,
       holdReason: draft.holdReason ?? item.holdReason ?? "",
       rejectionReason: draft.rejectionReason ?? item.rejectionReason ?? "",
+      internalNote: draft.internalNote ?? item.latestInternalNote ?? "",
       message: draft.message ?? "",
       hasStagedDraft: Boolean(draftsById[item.id]),
       isValidChange: isDraftDecisionValid(item, draft),
     };
   };
 
+  const openActionDialog = (item, action) => {
+    const current = getEffectiveDraft(item);
+    setErrorMessage("");
+    setActionDialog({
+      id: item.id,
+      action,
+      applicantName: item.applicantName,
+      studentMessage: current.message || "",
+      internalNote:
+        current.internalNote ||
+        (action === "on_hold" ? current.holdReason : current.rejectionReason) ||
+        "",
+      error: "",
+    });
+  };
+
+  const handleConfirmActionDialog = (event) => {
+    event?.preventDefault?.();
+    if (!actionDialog) return;
+
+    const validation = validateAdminActionDialog({
+      action: actionDialog.action,
+      studentMessage: actionDialog.studentMessage,
+      internalNote: actionDialog.internalNote,
+    });
+
+    if (!validation.valid) {
+      setActionDialog((prev) => (prev ? { ...prev, error: validation.error } : null));
+      return;
+    }
+
+    const patch = {
+      status: actionDialog.action,
+      internalNote: validation.internalNote,
+      message: validation.studentMessage,
+      ...(actionDialog.action === "on_hold"
+        ? { holdReason: validation.internalNote }
+        : { rejectionReason: validation.internalNote }),
+    };
+
+    updateDraft(actionDialog.id, patch);
+    setActionDialog(null);
+    setToastMessage(
+      `${actionDialog.action === "on_hold" ? "Hold" : "Reject / Changes"} staged. Press Save and Approve to apply.`
+    );
+    setTimeout(() => setToastMessage(""), 3500);
+  };
+
   // Stage an action locally (never persists per-row click)
   const stageDecision = (item, targetStatus, extra = {}) => {
+    if (targetStatus === "on_hold" || targetStatus === "rejected") {
+      openActionDialog(item, targetStatus);
+      return;
+    }
+
     const current = getEffectiveDraft(item);
     const parsedYear = parseValidGraduationYear(
       extra.graduationYear !== undefined ? extra.graduationYear : current.graduationYear
     );
     const isStudent = String(item.role || "").toLowerCase() === "student";
+    const resolvedMessage = String(
+      extra.message !== undefined ? extra.message : current.message || ""
+    ).trim();
 
     if (targetStatus === "approved" && isStudent && parsedYear === null) {
       setSelectedId(item.id);
@@ -242,11 +303,20 @@ export default function AdminVerificationsPage() {
       return;
     }
 
+    if (targetStatus === "approved" && !resolvedMessage) {
+      setSelectedId(item.id);
+      setErrorMessage(
+        `${item.applicantName}: enter a non-empty Message to Student before staging approval.`
+      );
+      return;
+    }
+
     updateDraft(item.id, {
       status: targetStatus,
       ...(extra.graduationYear !== undefined ? { graduationYear: extra.graduationYear } : {}),
       ...(extra.holdReason !== undefined ? { holdReason: extra.holdReason } : {}),
       ...(extra.rejectionReason !== undefined ? { rejectionReason: extra.rejectionReason } : {}),
+      ...(extra.internalNote !== undefined ? { internalNote: extra.internalNote } : {}),
       ...(extra.message !== undefined ? { message: extra.message } : {}),
     });
   };
@@ -282,6 +352,7 @@ export default function AdminVerificationsPage() {
       const original = verifications.find((v) => v.id === id);
       if (!original) return false;
       const status = draft.status ?? original.status;
+      const statusChanged = Boolean(draft.status && draft.status !== original.status);
       const gradVal =
         draft.graduationYear !== undefined ? draft.graduationYear : original.graduationYear;
       const hasText = gradVal !== undefined && gradVal !== null && String(gradVal).trim() !== "";
@@ -294,6 +365,17 @@ export default function AdminVerificationsPage() {
       ) {
         return true;
       }
+      const cleanMessage = typeof draft.message === "string" ? draft.message.trim() : "";
+      const cleanInternal =
+        (typeof draft.internalNote === "string" ? draft.internalNote.trim() : "") ||
+        (status === "on_hold" && typeof draft.holdReason === "string"
+          ? draft.holdReason.trim()
+          : status === "rejected" && typeof draft.rejectionReason === "string"
+          ? draft.rejectionReason.trim()
+          : "");
+      if (statusChanged && status === "approved" && !cleanMessage) return true;
+      if (statusChanged && status === "on_hold" && !cleanInternal) return true;
+      if (statusChanged && status === "rejected" && (!cleanInternal || !cleanMessage)) return true;
       return false;
     });
   }, [draftsById, verifications]);
@@ -354,6 +436,7 @@ export default function AdminVerificationsPage() {
         item.applicantEmail.toLowerCase().includes(query) ||
         item.institution.toLowerCase().includes(query) ||
         item.department.toLowerCase().includes(query) ||
+        item.collegeIdCode.toLowerCase().includes(query) ||
         item.docName.toLowerCase().includes(query);
 
       const matchStatus = statusFilter === "all" ? true : item.status === statusFilter;
@@ -671,6 +754,8 @@ export default function AdminVerificationsPage() {
                                   title={
                                     gradMissingForApprove
                                       ? "Open or enter graduation year to approve"
+                                      : !effective.message.trim()
+                                      ? "Enter a Message to Student before staging approval"
                                       : "Stage Approve"
                                   }
                                   aria-label={`Stage approve for ${item.applicantName}`}
@@ -688,7 +773,7 @@ export default function AdminVerificationsPage() {
                                 type="button"
                                 title="Stage On Hold"
                                 aria-label={`Stage hold for ${item.applicantName}`}
-                                onClick={() => stageDecision(item, "on_hold")}
+                                onClick={() => openActionDialog(item, "on_hold")}
                                 className={`p-1.5 rounded-lg border cursor-pointer ${
                                   effective.status === "on_hold"
                                     ? "border-orange-500 bg-orange-500 text-white"
@@ -702,7 +787,7 @@ export default function AdminVerificationsPage() {
                                   type="button"
                                   title="Stage Reject / Request Changes"
                                   aria-label={`Stage reject for ${item.applicantName}`}
-                                  onClick={() => setSelectedId(item.id)}
+                                  onClick={() => openActionDialog(item, "rejected")}
                                   className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
                                 >
                                   <XCircle className="w-4 h-4" />
@@ -780,8 +865,8 @@ export default function AdminVerificationsPage() {
                       <span className="font-semibold text-gray-800">{selectedVer.department || "—"}</span>
                     </div>
                     <div className="flex justify-between gap-4">
-                      <span className="text-gray-500">College ID Roll / Code:</span>
-                      <span className="font-semibold text-gray-800">{selectedVer.collegeId || "—"}</span>
+                      <span className="text-gray-500">College ID Roll Number / Code:</span>
+                      <span className="font-semibold text-gray-800">{selectedVer.collegeIdCode || "—"}</span>
                     </div>
                     <div className="flex justify-between gap-4">
                       <span className="text-gray-500">Submitted At (FIFO):</span>
@@ -797,6 +882,14 @@ export default function AdminVerificationsPage() {
                       <span className="text-gray-500">Applicant Notes:</span>
                       <span className="text-gray-700 text-right max-w-sm">{selectedVer.notes || "—"}</span>
                     </div>
+                    {(effective.internalNote || selectedVer.holdReason || selectedVer.rejectionReason) && (
+                      <div className="flex justify-between gap-4 pt-1 border-t border-gray-200/70">
+                        <span className="text-gray-500 font-semibold">Internal Admin Note (Admins Only):</span>
+                        <span className="text-gray-800 font-medium text-right max-w-sm">
+                          {effective.internalNote || selectedVer.holdReason || selectedVer.rejectionReason}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Graduation Year Confirmation / Correction Field */}
@@ -908,42 +1001,28 @@ export default function AdminVerificationsPage() {
                     </div>
                   </div>
 
-                  {/* Staged Notes / Reasons / Student Message */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">
-                        Hold Reason / Rejection Note
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Reason if placing on hold or requesting changes"
-                        value={
-                          effective.status === "on_hold"
-                            ? effective.holdReason
-                            : effective.rejectionReason
-                        }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateDraft(selectedVer.id, {
-                            holdReason: val,
-                            rejectionReason: val,
-                          });
-                        }}
-                        className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-[#4B9C93]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">
-                        Message to Student Notification
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Optional message delivered to student notifications"
-                        value={effective.message}
-                        onChange={(e) => updateDraft(selectedVer.id, { message: e.target.value })}
-                        className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-[#4B9C93]"
-                      />
-                    </div>
+                  {/* Student Notification Message */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="review-message-to-student"
+                      className="block text-xs font-semibold text-gray-700"
+                    >
+                      Message to Student Notification
+                    </label>
+                    <input
+                      id="review-message-to-student"
+                      data-testid="review-message-to-student"
+                      type="text"
+                      placeholder="Write message delivered to student notifications (required for Stage Approve)"
+                      value={effective.message}
+                      onChange={(e) => updateDraft(selectedVer.id, { message: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93]"
+                    />
+                    {!effective.message.trim() && (
+                      <p className="text-[11px] font-medium text-amber-700">
+                        Enter a student notification message to enable Stage Approve. Hold and Reject remain available.
+                      </p>
+                    )}
                   </div>
 
                   {/* Stage Decision Buttons (Staged locally only) */}
@@ -958,21 +1037,24 @@ export default function AdminVerificationsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => stageDecision(selectedVer, "on_hold")}
+                        data-testid="stage-hold-btn"
+                        onClick={() => openActionDialog(selectedVer, "on_hold")}
                         className="px-4 py-2 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold cursor-pointer"
                       >
                         Stage Hold
                       </button>
                       <button
                         type="button"
-                        onClick={() => stageDecision(selectedVer, "rejected")}
+                        data-testid="stage-reject-btn"
+                        onClick={() => openActionDialog(selectedVer, "rejected")}
                         className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
                       >
                         Stage Reject / Changes
                       </button>
                       <button
                         type="button"
-                        disabled={isStudent && parsedGradYear === null}
+                        data-testid="stage-approve-btn"
+                        disabled={(isStudent && parsedGradYear === null) || !effective.message.trim()}
                         onClick={() => {
                           stageDecision(selectedVer, "approved");
                           setSelectedId(null);
@@ -1031,6 +1113,151 @@ export default function AdminVerificationsPage() {
                     className="px-4 py-2 rounded-xl bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold cursor-pointer"
                   >
                     Stage Message
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Hold / Reject Confirmation Dialog */}
+          {actionDialog && (
+            <div
+              className="fixed inset-0 z-[70] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setActionDialog(null);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setActionDialog(null);
+                }
+              }}
+            >
+              <form
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="hold-reject-dialog-title"
+                data-testid="hold-reject-confirm-dialog"
+                onSubmit={handleConfirmActionDialog}
+                className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                        actionDialog.action === "on_hold"
+                          ? "bg-orange-50 text-orange-700 border-orange-200"
+                          : "bg-rose-50 text-rose-700 border-rose-200"
+                      }`}
+                    >
+                      {actionDialog.action === "on_hold" ? "Place On Hold" : "Reject / Request Changes"}
+                    </span>
+                    <h3
+                      id="hold-reject-dialog-title"
+                      className="text-base font-bold text-gray-900 mt-1.5"
+                    >
+                      {actionDialog.action === "on_hold"
+                        ? `Hold ${actionDialog.applicantName}`
+                        : `Reject ${actionDialog.applicantName}`}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close decision dialog"
+                    onClick={() => setActionDialog(null)}
+                    className="p-1 text-gray-400 hover:text-gray-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {actionDialog.error && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+                  >
+                    {actionDialog.error}
+                  </p>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="action-dialog-student-message"
+                    className="block text-xs font-semibold text-gray-800 mb-1"
+                  >
+                    Message to Student{" "}
+                    <span className="font-normal text-gray-500">
+                      {actionDialog.action === "rejected"
+                        ? "(Required — sent as student notification)"
+                        : "(Optional — sent as student notification)"}
+                    </span>
+                  </label>
+                  <textarea
+                    id="action-dialog-student-message"
+                    data-testid="dialog-student-message"
+                    rows={3}
+                    value={actionDialog.studentMessage}
+                    onChange={(e) =>
+                      setActionDialog((prev) =>
+                        prev ? { ...prev, studentMessage: e.target.value, error: "" } : null
+                      )
+                    }
+                    placeholder={
+                      actionDialog.action === "rejected"
+                        ? "Explain clearly what the student needs to correct..."
+                        : "Optional message to send to the student..."
+                    }
+                    className="w-full rounded-xl border border-gray-200 p-3 text-xs sm:text-sm focus:border-[#4B9C93] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="action-dialog-internal-note"
+                    className="block text-xs font-semibold text-gray-800 mb-1"
+                  >
+                    Internal Admin Note{" "}
+                    <span className="font-normal text-gray-500">
+                      (Required — admins only, never shown to students)
+                    </span>
+                  </label>
+                  <textarea
+                    id="action-dialog-internal-note"
+                    data-testid="dialog-internal-note"
+                    rows={3}
+                    value={actionDialog.internalNote}
+                    onChange={(e) =>
+                      setActionDialog((prev) =>
+                        prev ? { ...prev, internalNote: e.target.value, error: "" } : null
+                      )
+                    }
+                    placeholder="Record internal verification audit note for administrators..."
+                    className="w-full rounded-xl border border-gray-200 p-3 text-xs sm:text-sm focus:border-[#4B9C93] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => setActionDialog(null)}
+                    className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="confirm-action-dialog-btn"
+                    className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer shadow-xs ${
+                      actionDialog.action === "on_hold"
+                        ? "bg-orange-600 hover:bg-orange-700"
+                        : "bg-rose-600 hover:bg-rose-700"
+                    }`}
+                  >
+                    {actionDialog.action === "on_hold"
+                      ? "Confirm Hold"
+                      : "Confirm Reject / Changes"}
                   </button>
                 </div>
               </form>

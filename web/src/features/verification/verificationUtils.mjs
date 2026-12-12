@@ -281,6 +281,36 @@ export function sortVerificationRequestsFifo(requests = []) {
   });
 }
 
+export function validateAdminActionDialog({ action, studentMessage = "", internalNote = "" } = {}) {
+  const cleanMsg = typeof studentMessage === "string" ? studentMessage.trim() : "";
+  const cleanInternal = typeof internalNote === "string" ? internalNote.trim() : "";
+
+  if (!cleanInternal) {
+    return {
+      valid: false,
+      error: "Internal Admin Note is required for Hold and Reject actions.",
+      studentMessage: cleanMsg,
+      internalNote: cleanInternal,
+    };
+  }
+
+  if (action === "rejected" && !cleanMsg) {
+    return {
+      valid: false,
+      error: "Message to Student is required when rejecting or requesting changes.",
+      studentMessage: cleanMsg,
+      internalNote: cleanInternal,
+    };
+  }
+
+  return {
+    valid: true,
+    error: "",
+    studentMessage: cleanMsg,
+    internalNote: cleanInternal,
+  };
+}
+
 export function isDraftDecisionValid(originalItem, draft) {
   if (!originalItem || !draft) return false;
 
@@ -301,10 +331,30 @@ export function isDraftDecisionValid(originalItem, draft) {
     return false;
   }
 
+  const cleanMessage = typeof draft.message === "string" ? draft.message.trim() : "";
+  const cleanInternalNote =
+    (typeof draft.internalNote === "string" ? draft.internalNote.trim() : "") ||
+    (targetStatus === "on_hold" && typeof draft.holdReason === "string"
+      ? draft.holdReason.trim()
+      : targetStatus === "rejected" && typeof draft.rejectionReason === "string"
+      ? draft.rejectionReason.trim()
+      : "");
+
   const statusChanged = Boolean(draft.status && draft.status !== originalItem.status);
+  if (statusChanged && targetStatus === "approved" && !cleanMessage) {
+    return false;
+  }
+  if (statusChanged && targetStatus === "on_hold" && !cleanInternalNote) {
+    return false;
+  }
+  if (statusChanged && targetStatus === "rejected" && (!cleanInternalNote || !cleanMessage)) {
+    return false;
+  }
+
   const gradYearChanged = parsedGradYear !== null && parsedGradYear !== originalGradYear;
-  const messageAdded = typeof draft.message === "string" && draft.message.trim().length > 0;
+  const messageAdded = cleanMessage.length > 0;
   const reasonAdded =
+    cleanInternalNote.length > 0 ||
     (typeof draft.holdReason === "string" && draft.holdReason.trim().length > 0) ||
     (typeof draft.rejectionReason === "string" && draft.rejectionReason.trim().length > 0);
 
@@ -323,14 +373,17 @@ export function buildStagedBatchPayload(requests = [], draftsById = {}) {
         ? draft.graduationYear
         : item.graduationYear ?? item.user?.graduationYear
     );
+    const cleanInternalNote = typeof draft.internalNote === "string" ? draft.internalNote.trim() : "";
+    const cleanMessage = typeof draft.message === "string" ? draft.message.trim() : "";
 
     decisions.push({
       id,
       status: draft.status || item.status,
       ...(parsedGradYear !== null ? { graduationYear: parsedGradYear } : {}),
+      ...(cleanInternalNote ? { internalNote: cleanInternalNote } : {}),
       ...(draft.holdReason ? { holdReason: String(draft.holdReason).trim() } : {}),
       ...(draft.rejectionReason ? { rejectionReason: String(draft.rejectionReason).trim() } : {}),
-      ...(draft.message ? { message: String(draft.message).trim() } : {}),
+      ...(cleanMessage ? { message: cleanMessage } : {}),
     });
   }
   return decisions;
@@ -355,6 +408,16 @@ export function getSubmittedVerificationDetails(request) {
       key: "department",
       label: "Department / Branch",
       value: department,
+    });
+  }
+
+  const collegeIdCode =
+    typeof request.collegeIdCode === "string" ? request.collegeIdCode.trim() : "";
+  if (collegeIdCode) {
+    entries.push({
+      key: "collegeIdCode",
+      label: "College ID Roll Number / Code",
+      value: collegeIdCode,
     });
   }
 

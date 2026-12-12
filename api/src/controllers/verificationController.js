@@ -39,7 +39,8 @@ export const verificationController = {
     const userId = req.user?.id;
 
     try {
-      const { type, institution, department, notes, graduationYear } = req.body || {};
+      const { type, institution, department, notes, graduationYear, collegeIdCode, rollNumber } =
+        req.body || {};
 
       const user = await User.findById(userId);
       if (!user) {
@@ -169,6 +170,13 @@ export const verificationController = {
 
       const isResubmission = Boolean(existingLatest);
       const nextNotes = typeof notes === 'string' ? notes.trim() : '';
+      const rawCollegeIdCode =
+        typeof collegeIdCode === 'string'
+          ? collegeIdCode
+          : typeof rollNumber === 'string'
+          ? rollNumber
+          : '';
+      const cleanCollegeIdCode = rawCollegeIdCode.trim().slice(0, 80);
 
       const request = await VerificationRequest.create({
         user: userId,
@@ -176,6 +184,7 @@ export const verificationController = {
         type: requestType,
         institution: (typeof institution === 'string' && institution.trim()) || user.college || '',
         department: (typeof department === 'string' && department.trim()) || user.branch || '',
+        collegeIdCode: cleanCollegeIdCode,
         studentSuppliedGraduationYear: suppliedYear,
         graduationYear: suppliedYear,
         docName,
@@ -220,6 +229,9 @@ export const verificationController = {
         }
         if (department && typeof department === 'string' && department.trim()) {
           userUpdates.branch = department.trim();
+        }
+        if (cleanCollegeIdCode) {
+          userUpdates.collegeId = cleanCollegeIdCode;
         }
         if (!user.graduationYearVerified && suppliedYear !== null) {
           userUpdates.graduationYear = suppliedYear;

@@ -68,7 +68,6 @@ export default function CompletionBanner({
           {visible && (
             <button
               type="button"
-              aria-controls="profile-editor-dialog"
               onClick={handleComplete}
               className="text-sm font-semibold text-[#4B9C93] hover:text-[#3d867e] whitespace-nowrap flex items-center gap-1 transition-colors cursor-pointer"
             >

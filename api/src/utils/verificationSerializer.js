@@ -58,6 +58,84 @@ export function extractLatestAdminMessageFromRequest(source) {
   return auditMsg;
 }
 
+const ADMIN_PUBLIC_STATUS_SUMMARY = {
+  approved: 'Verification approved by administrator',
+  on_hold: 'Verification placed on hold',
+  rejected: 'Verification changes requested',
+  graduation_year_updated: 'Graduation year reviewed by administrator',
+};
+
+export function sanitizeAuditHistory(entries = [], { isAdminViewer = false } = {}) {
+  if (!Array.isArray(entries)) return [];
+  return entries.map((raw) => {
+    const entry = typeof raw?.toObject === 'function' ? raw.toObject() : { ...raw };
+    const action = entry?.action || '';
+
+    if (isAdminViewer) {
+      return {
+        action,
+        actor: entry.actor || null,
+        actorRole: entry.actorRole || '',
+        previousStatus: entry.previousStatus || '',
+        nextStatus: entry.nextStatus || '',
+        graduationYear: entry.graduationYear ?? null,
+        note: entry.note || '',
+        internalNote: entry.internalNote || '',
+        isInternal: Boolean(entry.isInternal || entry.internalNote),
+        timestamp: entry.timestamp || null,
+      };
+    }
+
+    const isStudentSafeAction =
+      action === 'submitted' || action === 'resubmitted' || action === 'message_sent';
+    return {
+      action,
+      actorRole: entry.actorRole || '',
+      previousStatus: entry.previousStatus || '',
+      nextStatus: entry.nextStatus || '',
+      graduationYear: entry.graduationYear ?? null,
+      note:
+        isStudentSafeAction && !entry.isInternal
+          ? entry.note || ''
+          : ADMIN_PUBLIC_STATUS_SUMMARY[action] || '',
+      timestamp: entry.timestamp || null,
+    };
+  });
+}
+
+export function extractLatestInternalNoteFromRequest(source) {
+  if (!source) return '';
+  if (Array.isArray(source.auditHistory)) {
+    for (let idx = source.auditHistory.length - 1; idx >= 0; idx -= 1) {
+      const entry = source.auditHistory[idx];
+      if (!entry) continue;
+      if (typeof entry.internalNote === 'string' && entry.internalNote.trim()) {
+        return entry.internalNote.trim();
+      }
+      if (
+        (entry.action === 'on_hold' || entry.action === 'rejected') &&
+        entry.isInternal &&
+        typeof entry.note === 'string' &&
+        entry.note.trim()
+      ) {
+        return entry.note.trim();
+      }
+    }
+  }
+  const status = String(source.status || '').toLowerCase();
+  if (status === 'on_hold' && typeof source.holdReason === 'string' && source.holdReason.trim()) {
+    return source.holdReason.trim();
+  }
+  if (
+    status === 'rejected' &&
+    typeof source.rejectionReason === 'string' &&
+    source.rejectionReason.trim()
+  ) {
+    return source.rejectionReason.trim();
+  }
+  return '';
+}
+
 /**
  * Strip raw storage URLs and file IDs from VerificationRequest objects
  * before returning them in API responses.
@@ -66,7 +144,8 @@ export function sanitizeVerificationRequest(doc, { viewerRole = 'student' } = {}
   if (!doc) return null;
   const source = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   const id = source._id ? String(source._id) : source.id ? String(source.id) : '';
-  const isPrivilegedViewer = viewerRole === 'admin' || viewerRole === 'student';
+  const isAdminViewer = viewerRole === 'admin';
+  const isPrivilegedViewer = isAdminViewer || viewerRole === 'student';
 
   const rawDocs = Array.isArray(source.documents) ? source.documents : [];
   const normalizedDocs =
@@ -143,6 +222,10 @@ export function sanitizeVerificationRequest(doc, { viewerRole = 'student' } = {}
     type: source.type,
     institution: source.institution || '',
     department: source.department || '',
+    collegeIdCode:
+      typeof source.collegeIdCode === 'string' && source.collegeIdCode.trim()
+        ? source.collegeIdCode.trim()
+        : '',
     studentSuppliedGraduationYear:
       source.studentSuppliedGraduationYear ??
       (source.user && typeof source.user === 'object' ? source.user.graduationYear ?? null : null),
@@ -160,14 +243,15 @@ export function sanitizeVerificationRequest(doc, { viewerRole = 'student' } = {}
     documents: normalizedDocs,
     notes: source.notes || '',
     status: source.status || 'pending',
-    holdReason: source.holdReason || '',
-    rejectionReason: source.rejectionReason || '',
+    holdReason: isAdminViewer ? source.holdReason || '' : '',
+    rejectionReason: isAdminViewer ? source.rejectionReason || '' : '',
+    latestInternalNote: isAdminViewer ? extractLatestInternalNoteFromRequest(source) : '',
     latestAdminMessage: extractLatestAdminMessageFromRequest(source),
     changesRequested: Boolean(source.changesRequested),
     canResubmit: canResubmitStudentVerification(source.status, source),
-    reviewedBy: source.reviewedBy || null,
+    reviewedBy: isAdminViewer ? source.reviewedBy || null : null,
     reviewedAt: source.reviewedAt || null,
-    auditHistory: Array.isArray(source.auditHistory) ? source.auditHistory : [],
+    auditHistory: sanitizeAuditHistory(source.auditHistory, { isAdminViewer }),
     createdAt: source.createdAt || null,
     updatedAt: source.updatedAt || null,
   };

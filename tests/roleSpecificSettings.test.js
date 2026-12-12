@@ -82,18 +82,55 @@ test('Role Settings UI Config: Student preserves all 4 tabs and full student pro
     name: 'Alex Morgan',
     headline: 'Full Stack Student',
     college: 'CET Trivandrum',
+    course: 'B.Tech',
+    branch: 'Computer Science',
     department: 'B.Tech CSE',
+    location: 'Kochi, Kerala',
+    gradYear: '2027',
+    experienceLevel: 'Intermediate',
+    openToWorkMessage: 'Open to backend internships',
     phone: '+91 99999 00000',
     bio: 'Building apps',
     resumeUrl: 'https://cdn.example.com/cv.pdf',
+    portfolioUrl: 'https://alex.dev',
     github: 'https://github.com/alex',
     linkedin: 'https://linkedin.com/in/alex',
+    skills: [{ name: '  TypeScript ', level: 'advanced' }, { name: '  ', level: 'beginner' }],
+    projects: [{ id: 'p1', title: 'SkillTrack', description: 'API app', tags: 'Node, React', repoUrl: 'https://github.com/a/b', liveUrl: '' }],
+    certifications: [{ name: 'AWS Cloud', issuingOrganization: 'AWS', validationDate: '2026-01-10' }],
+    achievements: [{ achievement: 'Hackathon Winner', year: '2025' }],
   });
   assert.equal(studentPayload.college, 'CET Trivandrum');
+  assert.equal(studentPayload.course, 'B.Tech');
+  assert.equal(studentPayload.branch, 'Computer Science');
   assert.equal(studentPayload.department, 'B.Tech CSE');
+  assert.equal(studentPayload.location, 'Kochi, Kerala');
+  assert.equal(studentPayload.graduationYear, 2027);
+  assert.equal(studentPayload.experienceLevel, 'Intermediate');
+  assert.equal(studentPayload.openToWorkMessage, 'Open to backend internships');
+  assert.equal(studentPayload.portfolioUrl, 'https://alex.dev');
   assert.equal(studentPayload.resumeUrl, 'https://cdn.example.com/cv.pdf');
+  assert.equal(studentPayload.githubUrl, 'https://github.com/alex');
+  assert.equal(studentPayload.linkedinUrl, 'https://linkedin.com/in/alex');
   assert.equal(studentPayload.github, 'https://github.com/alex');
   assert.equal(studentPayload.linkedin, 'https://linkedin.com/in/alex');
+  assert.deepEqual(studentPayload.skills, [{ name: 'TypeScript', level: 'advanced' }]);
+  assert.deepEqual(studentPayload.projects, [
+    { id: 'p1', title: 'SkillTrack', description: 'API app', tags: ['Node', 'React'], repoUrl: 'https://github.com/a/b', liveUrl: '', verified: false },
+  ]);
+  assert.deepEqual(studentPayload.certifications, [
+    { name: 'AWS Cloud', issuingOrganization: 'AWS', validationDate: '2026-01-10' },
+  ]);
+  assert.deepEqual(studentPayload.achievements, [
+    { achievement: 'Hackathon Winner', year: 2025 },
+  ]);
+
+  const lockedStudentPayload = buildProfileUpdatePayload('student', {
+    name: 'Alex Morgan',
+    gradYear: '2030',
+    graduationYearLocked: true,
+  });
+  assert.equal(lockedStudentPayload.graduationYear, undefined);
 });
 
 test('Role Settings UI Config: Company and College roles have role-scoped tabs and payloads', () => {

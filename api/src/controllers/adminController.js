@@ -12,7 +12,7 @@ import { sanitizeVerificationRequest } from '../utils/verificationSerializer.js'
 import { emailService } from '../services/emailService.js';
 import { classifyRoleChange } from '../emails/roleNormalization.js';
 
-const buildVerificationNotificationPayload = ({ status, message, rejectionReason, holdReason, confirmedGraduationYear }) => {
+const buildVerificationNotificationPayload = ({ status, message, confirmedGraduationYear }) => {
   const customMessage = typeof message === 'string' ? message.trim() : '';
   if (status === 'approved') {
     const desc =
@@ -24,17 +24,17 @@ const buildVerificationNotificationPayload = ({ status, message, rejectionReason
     };
   }
   if (status === 'on_hold') {
-    const reason = customMessage || (typeof holdReason === 'string' && holdReason.trim()) || 'Your verification request was placed on hold for further review.';
     return {
       title: 'Verification Placed On Hold',
-      desc: reason,
+      desc: customMessage || 'Your verification request was placed on hold for further review.',
     };
   }
   if (status === 'rejected') {
-    const reason = customMessage || (typeof rejectionReason === 'string' && rejectionReason.trim()) || 'Changes are requested before your verification can be approved. Please resubmit in Verification Centre.';
     return {
       title: 'Verification Changes Requested',
-      desc: reason,
+      desc:
+        customMessage ||
+        'Changes are requested before your verification can be approved. Please resubmit in Verification Centre.',
     };
   }
   return {
@@ -411,6 +411,8 @@ export const adminController = {
             const haystack = [
               item.institution,
               item.department,
+              item.collegeIdCode,
+              item.user?.collegeId,
               item.docName,
               ...(Array.isArray(item.documents) ? item.documents.map((d) => d?.docName) : []),
               item.user?.name,
@@ -531,6 +533,16 @@ export const adminController = {
         });
       }
 
+      const cleanInternal =
+        typeof req.body?.internalNote === 'string' && req.body.internalNote.trim()
+          ? req.body.internalNote.trim()
+          : status === 'rejected'
+          ? String(rejectionReason || '').trim()
+          : status === 'on_hold'
+          ? String(holdReason || '').trim()
+          : '';
+      const cleanAdminMessage = typeof message === 'string' ? message.trim() : '';
+
       const now = new Date();
       const previousStatus = existing.status;
       const userId = existing.user?._id ? existing.user._id : existing.user;
@@ -543,16 +555,14 @@ export const adminController = {
           nextStatus: status,
           graduationYear: candidateGradYear,
           note:
-            (status === 'rejected'
-              ? rejectionReason
-              : status === 'on_hold'
-              ? holdReason
-              : message) || `Admin marked verification as ${status}`,
+            (status === 'approved' ? cleanAdminMessage : cleanInternal) ||
+            `Admin marked verification as ${status}`,
+          internalNote: status === 'on_hold' || status === 'rejected' ? cleanInternal : '',
+          isInternal: Boolean((status === 'on_hold' || status === 'rejected') && cleanInternal),
           timestamp: now,
         },
       ];
 
-      const cleanAdminMessage = typeof message === 'string' ? message.trim() : '';
       if (cleanAdminMessage) {
         auditEntries.push({
           action: 'message_sent',
@@ -562,6 +572,7 @@ export const adminController = {
           nextStatus: status,
           graduationYear: candidateGradYear,
           note: cleanAdminMessage,
+          isInternal: false,
           timestamp: now,
         });
       }
@@ -570,8 +581,8 @@ export const adminController = {
         status,
         reviewedBy: req.user.id,
         reviewedAt: now,
-        rejectionReason: status === 'rejected' ? String(rejectionReason || '').trim() : '',
-        holdReason: status === 'on_hold' ? String(holdReason || '').trim() : '',
+        rejectionReason: status === 'rejected' ? cleanInternal : '',
+        holdReason: status === 'on_hold' ? cleanInternal : '',
         changesRequested: status === 'rejected' || status === 'on_hold' ? Boolean(changesRequested ?? (status === 'rejected')) : false,
       };
       if (cleanAdminMessage) {
@@ -751,15 +762,48 @@ export const adminController = {
         }
 
         const cleanMessage = typeof decision.message === 'string' ? decision.message.trim() : '';
+        const cleanInternalNote =
+          typeof decision.internalNote === 'string' ? decision.internalNote.trim() : '';
         const cleanHoldReason = typeof decision.holdReason === 'string' ? decision.holdReason.trim() : '';
         const cleanRejectReason =
           typeof decision.rejectionReason === 'string' ? decision.rejectionReason.trim() : '';
+        const effectiveInternalNote =
+          cleanInternalNote ||
+          (nextStatus === 'on_hold'
+            ? cleanHoldReason
+            : nextStatus === 'rejected'
+            ? cleanRejectReason
+            : '');
         const statusChanged = nextStatus !== reqDoc.status;
         const gradYearChanged =
           hasGradYearInput &&
           parsedGradYear !== parseGraduationYear(reqDoc.graduationYear ?? reqDoc.user?.graduationYear);
 
-        if (!statusChanged && !gradYearChanged && !cleanMessage && !cleanHoldReason && !cleanRejectReason) {
+        if (statusChanged && nextStatus === 'approved' && !cleanMessage) {
+          errors.push({
+            id: String(decision.id),
+            message: `${reqDoc.user?.name || 'Applicant'}: a Message to Student is required before approving.`,
+          });
+          continue;
+        }
+
+        if (statusChanged && nextStatus === 'on_hold' && !effectiveInternalNote) {
+          errors.push({
+            id: String(decision.id),
+            message: `${reqDoc.user?.name || 'Applicant'}: an internal admin note is required to stage Hold.`,
+          });
+          continue;
+        }
+
+        if (statusChanged && nextStatus === 'rejected' && (!effectiveInternalNote || !cleanMessage)) {
+          errors.push({
+            id: String(decision.id),
+            message: `${reqDoc.user?.name || 'Applicant'}: both an internal admin note and a Message to Student are required to stage Reject / Changes.`,
+          });
+          continue;
+        }
+
+        if (!statusChanged && !gradYearChanged && !cleanMessage && !effectiveInternalNote) {
           errors.push({
             id: String(decision.id),
             message: `${reqDoc.user?.name || 'Request'}: no valid changes staged.`,
@@ -775,8 +819,7 @@ export const adminController = {
           parsedGradYear,
           gradYearChanged,
           cleanMessage,
-          cleanHoldReason,
-          cleanRejectReason,
+          effectiveInternalNote,
           changesRequested: Boolean(
             decision.changesRequested ?? (nextStatus === 'rejected' || nextStatus === 'on_hold')
           ),
@@ -803,8 +846,7 @@ export const adminController = {
           parsedGradYear,
           gradYearChanged,
           cleanMessage,
-          cleanHoldReason,
-          cleanRejectReason,
+          effectiveInternalNote,
           changesRequested,
         } = item;
 
@@ -834,11 +876,13 @@ export const adminController = {
             nextStatus,
             graduationYear: parsedGradYear,
             note:
-              (nextStatus === 'rejected'
-                ? cleanRejectReason
-                : nextStatus === 'on_hold'
-                ? cleanHoldReason
-                : cleanMessage) || `Admin updated status to ${nextStatus}`,
+              (nextStatus === 'approved' ? cleanMessage : effectiveInternalNote) ||
+              `Admin updated status to ${nextStatus}`,
+            internalNote:
+              nextStatus === 'on_hold' || nextStatus === 'rejected' ? effectiveInternalNote : '',
+            isInternal: Boolean(
+              (nextStatus === 'on_hold' || nextStatus === 'rejected') && effectiveInternalNote
+            ),
             timestamp: now,
           });
         }
@@ -852,6 +896,7 @@ export const adminController = {
             nextStatus,
             graduationYear: parsedGradYear,
             note: cleanMessage,
+            isInternal: false,
             timestamp: now,
           });
         }
@@ -875,9 +920,9 @@ export const adminController = {
           setFields.holdReason = '';
           setFields.rejectionReason = '';
         } else if (nextStatus === 'on_hold') {
-          setFields.holdReason = cleanHoldReason || cleanMessage || reqDoc.holdReason || '';
+          setFields.holdReason = effectiveInternalNote || reqDoc.holdReason || '';
         } else if (nextStatus === 'rejected') {
-          setFields.rejectionReason = cleanRejectReason || cleanMessage || reqDoc.rejectionReason || '';
+          setFields.rejectionReason = effectiveInternalNote || reqDoc.rejectionReason || '';
         }
 
         const updatedDoc = await VerificationRequest.findByIdAndUpdate(
@@ -924,8 +969,6 @@ export const adminController = {
             const notif = buildVerificationNotificationPayload({
               status: statusChanged ? nextStatus : 'message',
               message: cleanMessage,
-              rejectionReason: cleanRejectReason,
-              holdReason: cleanHoldReason,
               confirmedGraduationYear: parsedGradYear,
             });
             if (notif.desc) {
