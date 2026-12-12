@@ -8,7 +8,6 @@ import { emailService } from './emailService.js';
 // Fixed destination on the server — never trust client-supplied destination
 const GET_OFFICIAL_EMAIL = () =>
   process.env.OFFICIAL_ADMIN_EMAIL ||
-  process.env.BREVO_SENDER_EMAIL ||
   'admin@showmyskills.com';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes

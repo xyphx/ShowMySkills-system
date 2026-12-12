@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
 import { getEmailVerificationPath } from "@/features/auth/authFlowUtils.mjs";
+import { requestGoogleAccessToken } from "@/features/auth/googleAuth";
 
 const signupRoleConfigs = {
   student: {
@@ -445,6 +446,7 @@ function SignupFormContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
 
   // Student Specific Form State
@@ -741,6 +743,28 @@ function SignupFormContent() {
     } catch (err) {
       setLoading(false);
       setError(err.message || "Failed to create account. Please try again.");
+    }
+  };
+
+  const handleGoogleSignUp = async () => {
+    if (activeRole !== "student" && activeRole !== "company") {
+      setError("Google sign-up is only available for Student and Company accounts.");
+      return;
+    }
+
+    if (googleLoading || loading) return;
+    setError("");
+    setGoogleLoading(true);
+    try {
+      const accessToken = await requestGoogleAccessToken();
+      await authService.googleAuth({
+        accessToken,
+        role: activeRole,
+      });
+      router.push(config.dashboardRoute);
+    } catch (err) {
+      setError(err.message || "Google sign-up failed. Please try again.");
+      setGoogleLoading(false);
     }
   };
 
@@ -1954,8 +1978,9 @@ function SignupFormContent() {
             {/* Google SSO Button (Preserved for Student and Company only) */}
             <button
               type="button"
-              onClick={() => router.push(config.dashboardRoute)}
-              className="w-full h-[46px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
+              onClick={handleGoogleSignUp}
+              disabled={googleLoading || loading}
+              className="w-full h-[46px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <svg
                 width="20"
@@ -1982,7 +2007,7 @@ function SignupFormContent() {
                 />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Continue with Google
+                {googleLoading ? "Connecting to Google..." : "Continue with Google"}
               </span>
             </button>
           </div>

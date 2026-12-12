@@ -3,6 +3,7 @@ import Internship from '../models/Internship.js';
 import Notification from '../models/Notification.js';
 import User from '../models/User.js';
 import mongoose from 'mongoose';
+import { emailService } from '../services/emailService.js';
 import {
   normalizeAndValidateOptionalUrl,
   validateAndSnapshotSubmission,
@@ -343,6 +344,55 @@ export const applicationController = {
           type: 'application',
           link: '/student/applications',
         });
+
+        const approvedStatuses = ['accepted', 'hired', 'approved'];
+        const isApprovedTransition =
+          approvedStatuses.includes(application.status) &&
+          !approvedStatuses.includes(previousStatus);
+        const isRejectedTransition =
+          application.status === 'rejected' && previousStatus !== 'rejected';
+
+        if (isApprovedTransition || isRejectedTransition) {
+          let studentEmail = application.candidateSnapshot?.email || application.basicDetails?.email || '';
+          let studentName = application.candidateSnapshot?.name || application.basicDetails?.name || 'Student';
+
+          if ((!studentEmail || !studentName) && application.student && (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById)) {
+            try {
+              const studentDoc = await User.findById(application.student).select('name email');
+              if (studentDoc) {
+                studentEmail = studentEmail || studentDoc.email || '';
+                studentName = studentName || studentDoc.name || 'Student';
+              }
+            } catch (lookupErr) {
+              console.warn('Student lookup for application email skipped:', lookupErr.message);
+            }
+          }
+
+          if (studentEmail) {
+            if (isApprovedTransition) {
+              await emailService.sendInternshipApproved({
+                to: studentEmail,
+                studentName,
+                companyName: application.companyName,
+                position: application.roleTitle,
+                status: 'Approved',
+                applicationId: application._id,
+                idempotencyKey: `internship-approved:${application._id}:${application.status}`,
+              });
+            } else if (isRejectedTransition) {
+              await emailService.sendInternshipRejected({
+                to: studentEmail,
+                studentName,
+                companyName: application.companyName,
+                position: application.roleTitle,
+                status: 'Rejected',
+                rejectionReason: req.body?.rejectionReason || notes || '',
+                applicationId: application._id,
+                idempotencyKey: `internship-rejected:${application._id}:${previousStatus}`,
+              });
+            }
+          }
+        }
       }
 
       const safeApplication = typeof application.toObject === 'function' ? application.toObject() : { ...application };
