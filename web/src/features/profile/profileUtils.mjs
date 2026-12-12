@@ -46,7 +46,6 @@ export function getMissingStudentProfileFields(profile = {}) {
 
   requireField(hasText(profile.name), "Full name");
   requireField(hasText(profile.headline), "Professional headline");
-  requireField(hasText(profile.bio), "About you");
   requireField(hasText(profile.location), "Location");
   requireField(hasText(profile.profileIcon), "Profile photo");
   requireField(hasText(profile.college), "College or university");
@@ -61,15 +60,78 @@ export function getMissingStudentProfileFields(profile = {}) {
   requireField(hasNamedItem(profile.projects, "title"), "At least one project");
   requireField(hasText(profile.resumeUrl), "Resume");
   requireField(
-    hasText(profile.portfolioUrl) || hasText(profile.githubUrl) || hasText(profile.linkedinUrl),
-    "Portfolio, GitHub, or LinkedIn link"
-  );
-  requireField(
     hasNamedItem(profile.certifications, "name") || hasNamedItem(profile.achievements, "achievement"),
     "Certification or achievement"
   );
 
   return missing;
+}
+
+export function evaluateStudentApplicationRequirements(user) {
+  if (!user) {
+    return {
+      canApply: false,
+      verificationApproved: false,
+      verificationStatus: "not_submitted",
+      profileComplete: false,
+      completionPercentage: 0,
+      missingFields: [],
+      message: "Please sign in with an approved student account to submit an application.",
+    };
+  }
+
+  const verificationStatus =
+    user.studentVerificationStatus || (user.collegeIdVerified ? "approved" : "not_submitted");
+  const verificationApproved =
+    verificationStatus === "approved" ||
+    (!user.studentVerificationStatus && Boolean(user.collegeIdVerified));
+
+  const missingFields = getMissingStudentProfileFields(user);
+  const hasExplicitPercentage = typeof user.completionPercentage === "number";
+  const hasProfileDetails = Boolean(
+    "name" in user ||
+      "skills" in user ||
+      "projects" in user ||
+      "resumeUrl" in user
+  );
+  const completionPercentage = hasExplicitPercentage
+    ? Math.max(0, Math.min(100, Math.round(user.completionPercentage)))
+    : missingFields.length === 0
+    ? 100
+    : 0;
+
+  const profileComplete = hasProfileDetails
+    ? completionPercentage >= 100 && missingFields.length === 0
+    : completionPercentage >= 100;
+
+  let message = "";
+  if (!verificationApproved && !profileComplete) {
+    message = `Before applying, your student identity verification must be approved and your profile completion must reach 100% (currently ${completionPercentage}%).`;
+  } else if (!verificationApproved) {
+    message =
+      verificationStatus === "pending"
+        ? "Your student identity verification is pending admin approval. Applications unlock once it is approved."
+        : verificationStatus === "on_hold"
+        ? "Your student identity verification is on hold. Update it in Verification Centre and wait for approval before applying."
+        : verificationStatus === "rejected"
+        ? "Your student identity verification needs changes before you can apply. Resubmit it in Verification Centre."
+        : "Your student identity verification must be approved before you can submit an application.";
+  } else if (!profileComplete) {
+    const preview = missingFields.slice(0, 4).join(", ");
+    const suffix = missingFields.length > 4 ? ", and more" : "";
+    const missingText = preview ? ` Missing: ${preview}${suffix}.` : "";
+    message = `Complete your student profile to 100% in Settings before applying (currently ${completionPercentage}%).${missingText}`;
+  }
+
+  return {
+    canApply: verificationApproved && profileComplete,
+    verificationApproved,
+    verificationStatus,
+    profileComplete,
+    completionPercentage,
+    missingFields,
+    message,
+  };
 }
 
 export function triggerCompletionAction(onComplete) {

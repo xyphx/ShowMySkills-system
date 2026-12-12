@@ -81,7 +81,7 @@ const PROFILE_STRING_FIELDS = [
 ];
 
 const PROFILE_ARRAY_FIELDS = [
-  'skills', 'primarySkills', 'projects', 'certifications', 'achievements', 'metrics',
+  'skills', 'primarySkills', 'interests', 'projects', 'certifications', 'achievements', 'metrics',
 ];
 
 const PROFILE_OBJECT_FIELDS = [

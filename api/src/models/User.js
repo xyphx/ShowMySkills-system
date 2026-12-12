@@ -224,6 +224,10 @@ const userSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    interests: {
+      type: [String],
+      default: [],
+    },
     projects: {
       type: [projectSchema],
       default: [],

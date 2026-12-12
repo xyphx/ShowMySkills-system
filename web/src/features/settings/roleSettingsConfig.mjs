@@ -10,6 +10,22 @@ export const SETTINGS_TAB_DEFS = [
   { id: "privacy", label: "Privacy" },
 ];
 
+export function parseCommaSeparatedInterests(value) {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => String(item || "").trim())
+      .filter(Boolean);
+  }
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function formatInterestsInput(interests) {
+  return parseCommaSeparatedInterests(interests).join(", ");
+}
+
 const ROLE_CONFIGS = {
   admin: {
     role: "admin",
@@ -215,6 +231,10 @@ export function buildProfileUpdatePayload(role, profileState = {}) {
     github: (profileState.github ?? profileState.githubUrl) || "",
     linkedin: (profileState.linkedin ?? profileState.linkedinUrl) || "",
   };
+
+  if (profileState.interests !== undefined) {
+    studentPayload.interests = parseCommaSeparatedInterests(profileState.interests);
+  }
 
   const gradYearLocked = Boolean(profileState.graduationYearLocked);
   const rawGradYear = profileState.graduationYear ?? profileState.gradYear;

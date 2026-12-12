@@ -13,7 +13,11 @@ import {
   getSettingsConfigForRole,
   buildProfileUpdatePayload,
   buildNotificationUpdatePayload,
+  parseCommaSeparatedInterests,
+  formatInterestsInput,
 } from '../web/src/features/settings/roleSettingsConfig.mjs';
+import { sanitizeProfileUpdate } from '../api/src/utils/profileUpdateSanitizer.js';
+import { validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const settingsPagePath = path.resolve(__dirname, '../web/src/app/settings/page.jsx');
@@ -526,4 +530,45 @@ test('Security & Sessions: getMe sanitizes sensitive fields and returns activeSe
   assert.equal(resAll.statusCode, 200);
   assert.equal(resAll.body.data.activeSessionCount, 0);
   assert.equal(dbAdmin.refreshTokens.length, 0);
+});
+
+test('Student Settings Interests: parses comma-separated values, trims whitespace, ignores empty entries, and persists on User model', () => {
+  assert.ok(User.schema.paths.interests, 'User schema must include interests array field');
+
+  assert.deepEqual(
+    parseCommaSeparatedInterests(' Machine Learning ,  , Cloud Systems , , Web Dev , '),
+    ['Machine Learning', 'Cloud Systems', 'Web Dev']
+  );
+  assert.equal(
+    formatInterestsInput(['Machine Learning', 'Cloud Systems']),
+    'Machine Learning, Cloud Systems'
+  );
+
+  const payload = buildProfileUpdatePayload('student', {
+    name: 'Dev Student',
+    interests: '  AI  , , Distributed Systems,  UI/UX  , ',
+  });
+  assert.deepEqual(payload.interests, ['AI', 'Distributed Systems', 'UI/UX']);
+
+  const sanitizedFromArray = sanitizeProfileUpdate({
+    interests: [' Robotics ', '  ', '', 'Embedded Systems  '],
+  });
+  assert.deepEqual(sanitizedFromArray.interests, ['Robotics', 'Embedded Systems']);
+
+  const sanitizedFromString = sanitizeProfileUpdate({
+    interests: '  Security,  , DevOps , ',
+  });
+  assert.deepEqual(sanitizedFromString.interests, ['Security', 'DevOps']);
+
+  // Allowed for students, rejected for non-student roles
+  assert.doesNotThrow(() =>
+    validateRoleSettingsPayload('student', { interests: ['AI', 'Systems'] }, { role: 'student' })
+  );
+  assert.throws(
+    () => validateRoleSettingsPayload('company', { interests: ['AI'] }, { role: 'company' }),
+    (err) => err.statusCode === 403
+  );
+
+  assert.ok(settingsPageSource.includes('id="settings-student-interests"'));
+  assert.ok(settingsPageSource.includes('formatInterestsInput(user.interests)'));
 });

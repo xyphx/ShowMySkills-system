@@ -46,6 +46,7 @@ import {
   getSettingsConfigForRole,
   buildProfileUpdatePayload,
   buildNotificationUpdatePayload,
+  formatInterestsInput,
 } from "@/features/settings/roleSettingsConfig.mjs";
 import {
   DEFAULT_PHONE_COUNTRY_CODE,
@@ -124,6 +125,7 @@ export default function SettingsPage() {
     profileIcon: "",
     resumeUrl: "",
     skills: [],
+    interests: "",
     projects: [],
     certifications: [],
     achievements: [],
@@ -253,6 +255,7 @@ export default function SettingsPage() {
               level: typeof skill === "object" && skill ? skill.level || "intermediate" : "intermediate",
             }))
           : [],
+        interests: formatInterestsInput(user.interests),
         projects: Array.isArray(user.projects)
           ? user.projects.map((project) => ({
               id: project?.id || "",
@@ -581,6 +584,12 @@ export default function SettingsPage() {
     try {
       const res = await apiRequest("/auth/me", "PUT", payload);
       syncCachedUser(res?.data || payload);
+      if (effectiveRole === "student") {
+        setProfile((current) => ({
+          ...current,
+          interests: formatInterestsInput(res?.data?.interests ?? payload.interests),
+        }));
+      }
       showBanner("Profile settings updated successfully!", "success");
     } catch (err) {
       showBanner(err?.message || "Failed to update profile settings.", "error");
@@ -1561,6 +1570,27 @@ export default function SettingsPage() {
                           <Plus className="w-3.5 h-3.5" />
                           Add skill
                         </button>
+                      </section>
+
+                      {/* Interests */}
+                      <section className="pt-4 border-t border-gray-100 space-y-2">
+                        <label
+                          htmlFor="settings-student-interests"
+                          className="block text-sm font-bold text-gray-900"
+                        >
+                          Interests
+                        </label>
+                        <input
+                          id="settings-student-interests"
+                          type="text"
+                          value={profile.interests}
+                          onChange={(e) => setProfile({ ...profile, interests: e.target.value })}
+                          placeholder="e.g., Machine Learning, Product Design, Distributed Systems"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
+                        />
+                        <p className="text-xs text-gray-500">
+                          Enter multiple interests separated by commas.
+                        </p>
                       </section>
 
                       {/* Projects */}

@@ -15,6 +15,9 @@ import { storageService } from './storageService.js';
 import { validateUploadedFile } from './uploadService.js';
 import { issueTwoFactorChallenge, verifyTwoFactorChallenge } from './twoFactorService.js';
 import { sanitizeProfileUpdate } from '../utils/profileUpdateSanitizer.js';
+import { calculateProfileCompletion } from '../utils/profileCompletion.js';
+
+export { calculateProfileCompletion };
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60 seconds between resends
@@ -30,14 +33,14 @@ const AUTHENTICATED_PROFILE_FIELDS = [
   'name email phone role roleTag displayOrder headline bio dob location profileIcon',
   'college course branch graduationYear graduationYearVerified graduationYearVerifiedAt experienceLevel',
   'studentVerificationStatus pendingVerificationActionCount',
-  'skills primarySkills projects certifications achievements metrics reputationScore topPercentile',
+  'skills primarySkills interests projects certifications achievements metrics reputationScore topPercentile',
   'completionPercentage resumeUrl resumeFileId portfolioUrl githubUrl linkedinUrl openToWorkMessage',
   'companyProfile collegeProfile notificationPreferences privacyPreferences createdAt updatedAt',
 ].join(' ');
 
 const PUBLIC_PROFILE_FIELDS = [
   '_id name role roleTag headline bio location profileIcon',
-  'college course branch graduationYear experienceLevel skills primarySkills projects certifications',
+  'college course branch graduationYear experienceLevel skills primarySkills interests projects certifications',
   'achievements metrics reputationScore topPercentile completionPercentage portfolioUrl',
   'githubUrl linkedinUrl openToWorkMessage createdAt updatedAt',
   'companyProfile.companyName companyProfile.logo companyProfile.tagline companyProfile.aboutCompany',
@@ -52,7 +55,7 @@ const PUBLIC_PROFILE_FIELDS = [
 
 export const DIRECTORY_PROFILE_FIELDS = [
   '_id name role roleTag headline bio location profileIcon',
-  'college course branch graduationYear experienceLevel skills primarySkills projects certifications',
+  'college course branch graduationYear experienceLevel skills primarySkills interests projects certifications',
   'achievements metrics reputationScore topPercentile completionPercentage portfolioUrl githubUrl linkedinUrl',
   'openToWorkMessage createdAt updatedAt',
   'companyProfile.companyName companyProfile.tagline companyProfile.industryType companyProfile.companySize',
@@ -165,77 +168,6 @@ const sanitizePublicProfile = (profile) => {
     );
   }
   return sanitized;
-};
-
-const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
-const hasItems = (value, predicate = (item) => Boolean(item)) =>
-  Array.isArray(value) && value.some(predicate);
-const hasNamedItem = (value, field) => hasItems(value, (item) => hasText(item?.[field]));
-
-const weightedCompletion = (criteria) => {
-  const total = criteria.reduce((score, [weight, complete]) => score + (complete ? weight : 0), 0);
-  return Math.max(0, Math.min(100, Math.round(total)));
-};
-
-/** Calculate a whole-profile completion score using the user's applicable profile fields. */
-export const calculateProfileCompletion = (profile = {}) => {
-  const role = String(profile.role || 'student').toLowerCase();
-
-  // Company and college accounts use the fields relevant to their profile types.
-  if (role === 'company') {
-    const company = profile.companyProfile || {};
-    return weightedCompletion([
-      [10, hasText(profile.name)],
-      [10, hasText(company.companyName)],
-      [10, hasText(company.tagline)],
-      [20, hasText(company.aboutCompany)],
-      [5, hasText(profile.location)],
-      [5, hasText(company.logo)],
-      [5, Number(company.establishedYear) > 0],
-      [10, hasText(company.industryType)],
-      [10, hasText(company.companySize)],
-      [5, hasText(company.website)],
-      [5, hasText(company.linkedin)],
-      [5, hasNamedItem(company.awards, 'name') || hasNamedItem(company.certifications, 'name')],
-    ]);
-  }
-
-  if (role === 'college') {
-    const college = profile.collegeProfile || {};
-    return weightedCompletion([
-      [10, hasText(profile.name)],
-      [10, hasText(college.collegeName)],
-      [15, hasText(college.aboutCollege)],
-      [5, hasText(profile.profileIcon)],
-      [5, hasText(profile.location)],
-      [5, Number(college.establishedYear) > 0],
-      [10, hasText(college.collegeType)],
-      [5, hasText(college.pincode)],
-      [10, hasItems(college.departments, hasText)],
-      [10, hasItems(college.courses, hasText)],
-      [5, hasText(college.website)],
-      [5, hasText(college.linkedin)],
-      [5, Number(college.numberOfStudents) > 0],
-    ]);
-  }
-
-  const hasEducation = [profile.college, profile.course, profile.branch].map(hasText);
-  return weightedCompletion([
-    [10, hasText(profile.name)],
-    [10, hasText(profile.headline)],
-    [10, hasText(profile.bio)],
-    [5, hasText(profile.location)],
-    [5, hasText(profile.profileIcon)],
-    [5, hasEducation[0]],
-    [5, hasEducation[1]],
-    [5, hasEducation[2]],
-    [5, Number(profile.graduationYear) > 0],
-    [10, hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText)],
-    [10, hasNamedItem(profile.projects, 'title')],
-    [10, hasText(profile.resumeUrl)],
-    [5, hasText(profile.portfolioUrl) || hasText(profile.githubUrl) || hasText(profile.linkedinUrl)],
-    [5, hasNamedItem(profile.certifications, 'name') || hasNamedItem(profile.achievements, 'achievement')],
-  ]);
 };
 
 const mergeProfileUpdate = (currentProfile, updateData) => {
@@ -1550,6 +1482,7 @@ export const userService = {
       'experienceLevel',
       'skills',
       'primarySkills',
+      'interests',
       'projects',
       'certifications',
       'achievements',

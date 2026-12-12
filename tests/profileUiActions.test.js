@@ -105,7 +105,6 @@ test("clicking the completion action invokes the settings-navigation callback", 
 test("completion helper reports fields missing under the backend student policy", () => {
   const missing = getMissingStudentProfileFields({ name: "Student", headline: "Engineer" });
   assert.deepEqual(missing, [
-    "About you",
     "Location",
     "Profile photo",
     "College or university",
@@ -115,14 +114,29 @@ test("completion helper reports fields missing under the backend student policy"
     "At least one skill",
     "At least one project",
     "Resume",
-    "Portfolio, GitHub, or LinkedIn link",
     "Certification or achievement",
   ]);
 
+  const missingOnlySkill = getMissingStudentProfileFields({
+    name: "Student",
+    headline: "Engineer",
+    location: "City",
+    profileIcon: "/avatar.png",
+    college: "College",
+    course: "BSc",
+    branch: "CS",
+    graduationYear: 2027,
+    skills: [],
+    projects: [{ title: "App" }],
+    resumeUrl: "/uploads/resumes/student.pdf",
+    certifications: [{ name: "Certificate" }],
+  });
+  assert.deepEqual(missingOnlySkill, ["At least one skill"]);
+
+  // Optional fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl) are not required for 100%
   const complete = getMissingStudentProfileFields({
     name: "Student",
     headline: "Engineer",
-    bio: "About",
     location: "City",
     profileIcon: "/avatar.png",
     college: "College",
@@ -132,7 +146,6 @@ test("completion helper reports fields missing under the backend student policy"
     skills: [{ name: "JavaScript" }],
     projects: [{ title: "App" }],
     resumeUrl: "/uploads/resumes/student.pdf",
-    githubUrl: "https://github.com/student",
     certifications: [{ name: "Certificate" }],
   });
   assert.deepEqual(complete, []);
@@ -262,6 +275,7 @@ test("student Settings Profile Info includes all editable student fields with re
     "Bio & Career Statement",
     "<ResumeManager",
     "Add skill",
+    'id="settings-student-interests"',
     "Add project",
     "Add certification",
     "Add achievement",

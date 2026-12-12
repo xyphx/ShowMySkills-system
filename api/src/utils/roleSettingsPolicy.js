@@ -93,6 +93,7 @@ export const ROLE_PROFILE_ALLOWED_FIELDS = {
     'collegeId',
     'skills',
     'primarySkills',
+    'interests',
     'projects',
     'certifications',
     'achievements',
