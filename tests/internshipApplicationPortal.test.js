@@ -664,9 +664,18 @@ test('Authorization & Compatibility: enforces company ownership, student-only ap
   assert.equal(resLegacy.body.data.basicDetails.name, 'Legacy Student');
 });
 
-test('UI Portal Integration: InternshipDetailClient replaces confirmation popup with adaptive StudentApplicationPortal', () => {
+test('UI Portal Integration: InternshipDetailClient replaces confirmation popup with adaptive StudentApplicationPortal and keeps Submit Application as the single apply CTA', () => {
   assert(detailClientSource.includes('StudentApplicationPortal'));
   assert(!detailClientSource.includes('Apply Notes Modal'));
+  assert(!detailClientSource.includes('Apply Now'));
+  assert(!detailClientSource.includes('Apply on Portal'));
+  assert(detailClientSource.includes('Submit Application'));
+  const applyModalTriggerCount = (detailClientSource.match(/onClick=\{\(\) => setShowApplyModal\(true\)\}/g) || []).length;
+  assert.equal(applyModalTriggerCount, 1);
+  assert(detailClientSource.includes('flex-col sm:flex-row sm:items-start justify-between'));
+  assert(detailClientSource.includes('flex flex-col sm:items-end gap-2 shrink-0'));
+  assert(detailClientSource.includes('Applied {applicationStatus'));
+  assert(detailClientSource.includes('Application Active'));
   assert(portalSource.includes('getApplicationSteps'));
   assert(portalSource.includes('Basic Details'));
   assert(portalSource.includes('Company Questions'));
