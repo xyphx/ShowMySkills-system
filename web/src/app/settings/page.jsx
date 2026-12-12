@@ -91,6 +91,8 @@ export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState("profile");
   const [feedback, setFeedback] = useState(null); // { type: "success" | "error", text: string }
   const [saving, setSaving] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(true);
+  const [profileLoadError, setProfileLoadError] = useState("");
 
   const [role, setRole] = useState(null);
   const [activeSessionCount, setActiveSessionCount] = useState(null);
@@ -194,9 +196,11 @@ export default function SettingsPage() {
 
   const showBanner = (text, type = "success") => {
     setFeedback({ text, type });
-    setTimeout(() => {
-      setFeedback((current) => (current?.text === text ? null : current));
-    }, 4500);
+    if (type !== "error") {
+      setTimeout(() => {
+        setFeedback((current) => (current?.text === text ? null : current));
+      }, 4500);
+    }
   };
 
   const getInitials = (name) => {
@@ -213,10 +217,17 @@ export default function SettingsPage() {
     }
   }, [authUser, role]);
 
-  useEffect(() => {
-    let isMounted = true;
-    authService.getCurrentUser().then((user) => {
-      if (!isMounted || !user) return;
+  const loadProfileFromServer = async (isMountedCheck = () => true) => {
+    setLoadingProfile(true);
+    setProfileLoadError("");
+    try {
+      const res = await apiRequest("/auth/me", "GET");
+      const user = res?.data;
+      if (!isMountedCheck()) return;
+      if (!res || res.success !== true || !user || typeof user !== "object") {
+        throw new Error(res?.message || "Could not load your saved profile details.");
+      }
+
       const detectedRole = getUserRole(user) || "student";
       setRole(detectedRole);
       if (typeof user.activeSessionCount === "number") {
@@ -224,9 +235,9 @@ export default function SettingsPage() {
       }
 
       const parsedPhone = parseProfilePhone(user.phone);
-      setProfile(mapUserToSettingsProfile(user, parsedPhone));
+      setProfile(() => mapUserToSettingsProfile(user, parsedPhone));
       setProfileIcon(user.profileIcon || user.avatarUrl || "");
-
+      syncCachedUser(user);
 
       if (user.notificationPreferences) {
         setNotifs((prev) => ({ ...prev, ...user.notificationPreferences }));
@@ -235,25 +246,46 @@ export default function SettingsPage() {
         setPrivacy((prev) => ({ ...prev, ...user.privacyPreferences }));
       }
       if (detectedRole === "student") {
+        const lockedFromUser = Boolean(
+          user.graduationYearVerified ||
+            user.collegeIdVerified ||
+            user.studentVerificationStatus === "approved"
+        );
         setHasExistingCollegeIdDoc(Boolean(user.hasCollegeIdDocument));
-        setGraduationYearVerified(
-          Boolean(user.graduationYearVerified || user.studentVerificationStatus === "approved")
-        );
-        setVerificationStatus(
-          user.studentVerificationStatus || "not_submitted"
-        );
+        setGraduationYearVerified(lockedFromUser);
+        setVerificationStatus(user.studentVerificationStatus || "not_submitted");
+
         verificationService
           .getMyStatus()
-          .then((res) => {
-            if (!isMounted || !res?.success || !res.data) return;
-            setVerificationStatus(res.data.status || "not_submitted");
-            setLatestVerificationReq(res.data.latestRequest || null);
-            setHasExistingCollegeIdDoc(Boolean(res.data.hasCollegeIdDocument));
-            setGraduationYearVerified(Boolean(res.data.graduationYearVerified));
+          .then((statusRes) => {
+            if (!isMountedCheck() || !statusRes?.success || !statusRes.data) return;
+            setVerificationStatus(statusRes.data.status || "not_submitted");
+            setLatestVerificationReq(statusRes.data.latestRequest || null);
+            setHasExistingCollegeIdDoc(Boolean(statusRes.data.hasCollegeIdDocument));
+            setGraduationYearVerified(
+              Boolean(
+                statusRes.data.graduationYearVerified ||
+                  statusRes.data.status === "approved" ||
+                  lockedFromUser
+              )
+            );
           })
           .catch(() => {});
       }
-    });
+    } catch (err) {
+      if (!isMountedCheck()) return;
+      const msg =
+        err?.message || "Unable to load your saved profile details. Please try again.";
+      setProfileLoadError(msg);
+      showBanner(msg, "error");
+    } finally {
+      if (isMountedCheck()) setLoadingProfile(false);
+    }
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+    loadProfileFromServer(() => isMounted);
     return () => {
       isMounted = false;
     };
@@ -325,7 +357,9 @@ export default function SettingsPage() {
         setVerificationStatus(statusRes.data.status || "pending");
         setLatestVerificationReq(statusRes.data.latestRequest || null);
         setHasExistingCollegeIdDoc(Boolean(statusRes.data.hasCollegeIdDocument));
-        setGraduationYearVerified(Boolean(statusRes.data.graduationYearVerified));
+        setGraduationYearVerified((current) =>
+          Boolean(current || statusRes.data.graduationYearVerified || statusRes.data.status === "approved")
+        );
       } else {
         setVerificationStatus("pending");
       }
@@ -566,21 +600,26 @@ export default function SettingsPage() {
     setFeedback(null);
     try {
       const res = await apiRequest("/auth/me", "PUT", payload);
-      if (res?.success === false) {
-        throw new Error(res.message || "Failed to update profile settings.");
-      }
       const savedUser = res?.data;
-      syncCachedUser(savedUser || payload);
-      if (savedUser) {
-        setProfile((current) => ({
-          ...current,
-          ...mapUserToSettingsProfile(savedUser, parseProfilePhone(savedUser.phone)),
-        }));
-      } else if (effectiveRole === "student") {
-        setProfile((current) => ({
-          ...current,
-          ...mapUserToSettingsProfile({ ...profileToSave, ...payload }, parseProfilePhone(profileToSave.phone)),
-        }));
+      if (!res || res.success !== true || !savedUser || typeof savedUser !== "object") {
+        throw new Error(
+          res?.message || "Server did not confirm your profile update. Please try again."
+        );
+      }
+      syncCachedUser(savedUser);
+      setProfile((current) => ({
+        ...current,
+        ...mapUserToSettingsProfile(savedUser, parseProfilePhone(savedUser.phone)),
+      }));
+      if (effectiveRole === "student") {
+        setGraduationYearVerified((current) =>
+          Boolean(
+            current ||
+              savedUser.graduationYearVerified ||
+              savedUser.collegeIdVerified ||
+              savedUser.studentVerificationStatus === "approved"
+          )
+        );
       }
       showBanner("Profile settings updated successfully!", "success");
     } catch (err) {
@@ -756,10 +795,30 @@ export default function SettingsPage() {
         />
 
         <main className="flex-1 p-4 sm:p-8 max-w-5xl mx-auto w-full">
-          {!effectiveRole ? (
+          {!effectiveRole || loadingProfile ? (
             <div className="bg-white rounded-3xl p-8 border border-gray-100 shadow-xs flex items-center justify-center gap-3 text-sm font-semibold text-gray-500">
               <Loader2 className="w-5 h-5 animate-spin text-[#4B9C93]" />
               <span>Loading account settings...</span>
+            </div>
+          ) : profileLoadError ? (
+            <div
+              role="alert"
+              className="bg-white rounded-3xl p-6 sm:p-8 border border-red-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-red-700"
+            >
+              <div className="flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
+                <div>
+                  <p className="font-bold text-red-800">Unable to load profile settings</p>
+                  <p className="text-xs sm:text-sm text-red-700 mt-1">{profileLoadError}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadProfileFromServer()}
+                className="shrink-0 px-4 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
             </div>
           ) : (
             <>
@@ -1248,7 +1307,7 @@ export default function SettingsPage() {
                             required
                             maxLength={100}
                             value={profile.name}
-                            onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, name: e.target.value }))}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
                         </div>
@@ -1261,7 +1320,7 @@ export default function SettingsPage() {
                             type="text"
                             maxLength={160}
                             value={profile.headline}
-                            onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, headline: e.target.value }))}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
                         </div>
@@ -1291,7 +1350,7 @@ export default function SettingsPage() {
                               aria-label="Country calling code"
                               value={profile.phoneCountryCode}
                               onChange={(e) => {
-                                setProfile({ ...profile, phoneCountryCode: e.target.value });
+                                setProfile((current) => ({ ...current, phoneCountryCode: e.target.value }));
                                 if (studentPhoneError) setStudentPhoneError("");
                               }}
                               className={`w-full min-[420px]:w-[154px] min-[420px]:shrink-0 px-2.5 py-2.5 rounded-xl border bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400" : "border-gray-200"}`}
@@ -1316,7 +1375,7 @@ export default function SettingsPage() {
                               placeholder="98765 43210"
                               value={profile.phoneNumber}
                               onChange={(e) => {
-                                setProfile({ ...profile, phoneNumber: e.target.value });
+                                setProfile((current) => ({ ...current, phoneNumber: e.target.value }));
                                 if (studentPhoneError) setStudentPhoneError("");
                               }}
                               className={`w-full min-w-0 min-[420px]:flex-1 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93] ${studentPhoneError ? "border-red-400 focus:border-red-500" : "border-gray-200"}`}
@@ -1337,7 +1396,7 @@ export default function SettingsPage() {
                             type="text"
                             maxLength={120}
                             value={profile.location}
-                            onChange={(e) => setProfile({ ...profile, location: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, location: e.target.value }))}
                             placeholder="City, State or Country"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1351,7 +1410,7 @@ export default function SettingsPage() {
                             type="text"
                             maxLength={160}
                             value={profile.college}
-                            onChange={(e) => setProfile({ ...profile, college: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, college: e.target.value }))}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
                         </div>
@@ -1364,7 +1423,7 @@ export default function SettingsPage() {
                             type="text"
                             maxLength={120}
                             value={profile.course}
-                            onChange={(e) => setProfile({ ...profile, course: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, course: e.target.value }))}
                             placeholder="e.g., B.Tech, BCA, MCA"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1379,7 +1438,7 @@ export default function SettingsPage() {
                             maxLength={120}
                             value={profile.branch}
                             onChange={(e) =>
-                              setProfile({ ...profile, branch: e.target.value, department: e.target.value })
+                              setProfile((current) => ({ ...current, branch: e.target.value, department: e.target.value }))
                             }
                             placeholder="e.g., Computer Science"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
@@ -1398,7 +1457,7 @@ export default function SettingsPage() {
                             readOnly={graduationYearVerified}
                             value={profile.gradYear}
                             onChange={(e) => {
-                              setProfile({ ...profile, gradYear: e.target.value });
+                              setProfile((current) => ({ ...current, gradYear: e.target.value }));
                               if (studentGradYearError) setStudentGradYearError("");
                             }}
                             className={`w-full px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm focus:outline-none focus:border-[#4B9C93] ${
@@ -1427,7 +1486,7 @@ export default function SettingsPage() {
                           <select
                             id="settings-student-experience-level"
                             value={profile.experienceLevel}
-                            onChange={(e) => setProfile({ ...profile, experienceLevel: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, experienceLevel: e.target.value }))}
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           >
                             <option value="">Select level</option>
@@ -1453,7 +1512,7 @@ export default function SettingsPage() {
                             type="text"
                             maxLength={160}
                             value={profile.openToWorkMessage}
-                            onChange={(e) => setProfile({ ...profile, openToWorkMessage: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, openToWorkMessage: e.target.value }))}
                             placeholder="e.g., Open to summer full-stack internships"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1466,7 +1525,7 @@ export default function SettingsPage() {
                             id="settings-student-portfolio"
                             type="url"
                             value={profile.portfolioUrl}
-                            onChange={(e) => setProfile({ ...profile, portfolioUrl: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, portfolioUrl: e.target.value }))}
                             placeholder="https://"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1479,7 +1538,7 @@ export default function SettingsPage() {
                             id="settings-student-github"
                             type="url"
                             value={profile.github}
-                            onChange={(e) => setProfile({ ...profile, github: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, github: e.target.value }))}
                             placeholder="https://github.com/"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1492,7 +1551,7 @@ export default function SettingsPage() {
                             id="settings-student-linkedin"
                             type="url"
                             value={profile.linkedin}
-                            onChange={(e) => setProfile({ ...profile, linkedin: e.target.value })}
+                            onChange={(e) => setProfile((current) => ({ ...current, linkedin: e.target.value }))}
                             placeholder="https://linkedin.com/in/"
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           />
@@ -1508,7 +1567,7 @@ export default function SettingsPage() {
                           rows={3}
                           maxLength={3000}
                           value={profile.bio}
-                          onChange={(e) => setProfile({ ...profile, bio: e.target.value })}
+                          onChange={(e) => setProfile((current) => ({ ...current, bio: e.target.value }))}
                           className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                         />
                       </div>
@@ -1591,7 +1650,7 @@ export default function SettingsPage() {
                           id="settings-student-interests"
                           type="text"
                           value={profile.interests}
-                          onChange={(e) => setProfile({ ...profile, interests: e.target.value })}
+                          onChange={(e) => setProfile((current) => ({ ...current, interests: e.target.value }))}
                           placeholder="e.g., Machine Learning, Product Design, Distributed Systems"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                         />
@@ -1941,6 +2000,24 @@ export default function SettingsPage() {
                     </>
                   )}
 
+                  {feedback && (
+                    <div
+                      role="status"
+                      className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold flex items-center gap-2.5 ${
+                        feedback.type === "error"
+                          ? "bg-red-50 border-red-200 text-red-700"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      }`}
+                    >
+                      {feedback.type === "error" ? (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{feedback.text}</span>
+                    </div>
+                  )}
+
                   <div className="pt-4 border-t border-gray-100 flex justify-end">
                     <button
                       type="submit"
@@ -2148,6 +2225,24 @@ export default function SettingsPage() {
                       </div>
                     </div>
                   </div>
+
+                  {feedback && (
+                    <div
+                      role="status"
+                      className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold flex items-center gap-2.5 ${
+                        feedback.type === "error"
+                          ? "bg-red-50 border-red-200 text-red-700"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      }`}
+                    >
+                      {feedback.type === "error" ? (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{feedback.text}</span>
+                    </div>
+                  )}
 
                   <div className="pt-4 border-t border-gray-100 flex justify-end">
                     <button

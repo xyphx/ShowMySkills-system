@@ -80,7 +80,7 @@ export function mapUserToSettingsProfile(user = {}, parsedPhone = { countryCode:
     college: user.college || user.collegeProfile?.collegeName || "",
     course: user.course || "",
     branch: user.branch || "",
-    department: user.branch || user.course || "",
+    department: user.branch || "",
     gradYear: user.graduationYear ? user.graduationYear.toString() : "",
     experienceLevel: user.experienceLevel || "",
     openToWorkMessage: user.openToWorkMessage || "",
@@ -107,7 +107,11 @@ export function mapUserToSettingsProfile(user = {}, parsedPhone = { countryCode:
           id: project?.id || "",
           title: project?.title || "",
           description: project?.description || "",
-          tags: Array.isArray(project?.tags) ? project.tags.join(", ") : "",
+          tags: Array.isArray(project?.tags)
+            ? project.tags.join(", ")
+            : typeof project?.tags === "string"
+              ? project.tags
+              : "",
           verified: Boolean(project?.verified),
           repoUrl: project?.repoUrl || "",
           liveUrl: project?.liveUrl || "",
@@ -405,10 +409,14 @@ export function buildProfileUpdatePayload(role, profileState = {}) {
   if (Array.isArray(profileState.achievements)) {
     studentPayload.achievements = profileState.achievements
       .filter((a) => a && String(a.achievement || "").trim())
-      .map((a) => ({
-        achievement: String(a.achievement).trim(),
-        year: a.year ? Number(a.year) : null,
-      }));
+      .map((a) => {
+        const rawYear = a.year !== undefined && a.year !== null ? String(a.year).trim() : "";
+        const numericYear = rawYear !== "" ? Number(rawYear) : null;
+        return {
+          achievement: String(a.achievement).trim(),
+          year: numericYear !== null && Number.isInteger(numericYear) ? numericYear : null,
+        };
+      });
   }
 
   return studentPayload;

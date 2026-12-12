@@ -4,8 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
+import express from 'express';
+import http from 'node:http';
+import jwt from 'jsonwebtoken';
 
 import { User, STUDENT_EXPERIENCE_LEVELS as SERVER_STUDENT_EXPERIENCE_LEVELS } from '../api/src/models/User.js';
+import authRoutes from '../api/src/routes/authRoutes.js';
+import { noSqlSanitizer, xssSanitizer, hppProtection } from '../api/src/middleware/security.js';
 import { validateProfileUpdate } from '../api/src/validators/authValidator.js';
 import { userService } from '../api/src/services/userService.js';
 import { authController } from '../api/src/controllers/authController.js';
@@ -760,4 +765,205 @@ test('Student Profile Save & Reload: skills, projects, certifications, achieveme
   assert.equal(hydratedSettings.certifications[0].validationDate, '2026-02-15');
   assert.equal(hydratedSettings.achievements[0].achievement, 'Hackathon Finalist');
   assert.equal(hydratedSettings.achievements[0].year, '2025');
+});
+
+test('Full HTTP Express Round-Trip: PUT /api/auth/me -> DB -> GET /api/auth/me preserves all student scalar, link, list, and media fields', async (t) => {
+  const storedUser = new User({
+    role: 'student',
+    name: 'Initial Student',
+    email: 'roundtrip.student@example.com',
+    password: 'HashedPassword123!',
+    college: 'Model Engineering College',
+    graduationYear: 2027,
+    graduationYearVerified: true,
+    collegeIdVerified: true,
+    studentVerificationStatus: 'approved',
+    profileIcon: '/uploads/avatars/student-avatar.png',
+    resumeUrl: '/uploads/resumes/student-resume.pdf',
+  });
+
+  const makeQuery = (fn) => (...args) => {
+    const query = {
+      select() { return query; },
+      then(resolve, reject) { return Promise.resolve().then(() => fn(...args)).then(resolve, reject); },
+    };
+    return query;
+  };
+
+  const origFindById = User.findById;
+  const origFindByIdAndUpdate = User.findByIdAndUpdate;
+  User.findById = makeQuery(() => storedUser);
+  User.findByIdAndUpdate = makeQuery(async (_id, update) => {
+    const flat = update?.$set || update || {};
+    const candidate = new User({ ...storedUser.toObject(), ...flat, password: 'HashedPassword123!' });
+    await candidate.validate();
+    Object.assign(storedUser, flat);
+    return storedUser;
+  });
+  storedUser.save = async function () {
+    await this.validate();
+    return this;
+  };
+
+  const app = express();
+  app.use(express.json({ limit: '100kb' }));
+  app.use(noSqlSanitizer);
+  app.use(xssSanitizer);
+  app.use(hppProtection);
+  app.use('/api/auth', authRoutes);
+  app.use((err, _req, res, _next) => {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  });
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  t.after(() => {
+    server.close();
+    User.findById = origFindById;
+    User.findByIdAndUpdate = origFindByIdAndUpdate;
+  });
+
+  const token = jwt.sign(
+    { sub: String(storedUser._id), role: 'student' },
+    process.env.JWT_SECRET || 'dev_secret_key_showmyskills_2026'
+  );
+
+  // Even when a verified student payload includes the unchanged graduationYear, save must succeed
+  const formState = {
+    name: 'Asha Student',
+    headline: 'Full-Stack & Systems Engineer',
+    phone: '+91 9876543210',
+    location: 'Kochi, Kerala',
+    college: 'Model Engineering College',
+    course: 'B.Tech',
+    branch: 'Computer Science',
+    department: 'Computer Science',
+    gradYear: '2027',
+    graduationYear: 2027,
+    graduationYearLocked: false,
+    experienceLevel: 'Personal Projects',
+    openToWorkMessage: 'Seeking backend internships',
+    bio: 'Building resilient distributed APIs & React UIs.',
+    github: 'github.com/asha-dev',
+    portfolioUrl: 'asha.dev',
+    linkedin: 'linkedin.com/in/asha-dev',
+    interests: ' Systems , AI ,  , Open Source ',
+    skills: [
+      { name: 'Node.js', level: 'Advanced' },
+      { name: 'TypeScript', level: 'Intermediate' },
+    ],
+    projects: [
+      {
+        id: 'p-1',
+        title: 'SkillBridge',
+        description: 'Peer mentoring & portfolio workspace',
+        tags: 'Next.js, Express, MongoDB',
+        repoUrl: 'github.com/asha-dev/skillbridge',
+        liveUrl: 'skillbridge.example.com',
+      },
+    ],
+    certifications: [
+      { name: 'AWS Cloud Practitioner', issuingOrganization: 'AWS', validationDate: '2026-01-15' },
+    ],
+    achievements: [{ achievement: 'SIH Finalist', year: '2025' }],
+  };
+
+  const payload = buildProfileUpdatePayload('student', formState);
+  const putRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+  const putJson = await putRes.json();
+  assert.equal(putRes.status, 200);
+  assert.equal(putJson.success, true);
+
+  const afterSave = mapUserToSettingsProfile(putJson.data, {
+    countryCode: '+91',
+    phoneNumber: '9876543210',
+  });
+  assert.equal(afterSave.headline, 'Full-Stack & Systems Engineer');
+  assert.equal(afterSave.location, 'Kochi, Kerala');
+  assert.equal(afterSave.course, 'B.Tech');
+  assert.equal(afterSave.branch, 'Computer Science');
+  assert.equal(afterSave.gradYear, '2027');
+  assert.equal(afterSave.experienceLevel, 'Personal Projects');
+  assert.equal(afterSave.openToWorkMessage, 'Seeking backend internships');
+  assert.equal(afterSave.bio, 'Building resilient distributed APIs & React UIs.');
+  assert.equal(afterSave.github, 'https://github.com/asha-dev');
+  assert.equal(afterSave.portfolioUrl, 'https://asha.dev');
+  assert.equal(afterSave.linkedin, 'https://linkedin.com/in/asha-dev');
+  assert.equal(afterSave.interests, 'Systems, AI, Open Source');
+  assert.deepEqual(afterSave.skills, [
+    { name: 'Node.js', level: 'advanced' },
+    { name: 'TypeScript', level: 'intermediate' },
+  ]);
+  assert.equal(afterSave.projects[0].title, 'SkillBridge');
+  assert.equal(afterSave.projects[0].tags, 'Next.js, Express, MongoDB');
+  assert.equal(afterSave.certifications[0].validationDate, '2026-01-15');
+  assert.equal(afterSave.achievements[0].year, '2025');
+  assert.equal(afterSave.profileIcon, '/uploads/avatars/student-avatar.png');
+  assert.equal(afterSave.resumeUrl, '/uploads/resumes/student-resume.pdf');
+
+  // Reopen Settings: GET /api/auth/me must return the exact persisted data
+  const getRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const getJson = await getRes.json();
+  assert.equal(getRes.status, 200);
+  assert.equal(getJson.success, true);
+
+  const reloaded = mapUserToSettingsProfile(getJson.data, {
+    countryCode: '+91',
+    phoneNumber: '9876543210',
+  });
+  assert.deepEqual(reloaded, afterSave);
+
+  // Trying to modify or clear a verified graduation year must still fail with 403
+  const modifyRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ headline: 'Tamper Attempt', graduationYear: 2030 }),
+  });
+  assert.equal(modifyRes.status, 403);
+
+  const clearRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ headline: 'Clear Attempt', graduationYear: '' }),
+  });
+  assert.equal(clearRes.status, 403);
+});
+
+test('Settings UI & mapper contracts: confirmed server state only, visible load errors, no tags/department corruption', () => {
+  // Mapper preserves string tags and does not leak course into department
+  const mapped = mapUserToSettingsProfile({
+    course: 'B.Tech',
+    branch: '',
+    projects: [{ title: 'P1', tags: 'React, Node' }],
+  });
+  assert.equal(mapped.department, '');
+  assert.equal(mapped.projects[0].tags, 'React, Node');
+
+  const built = buildProfileUpdatePayload('student', {
+    name: 'Student',
+    achievements: [{ achievement: 'Winner', year: 'not-a-year' }],
+  });
+  assert.equal(built.achievements[0].year, null);
+
+  // Settings page loads directly from /auth/me with explicit error + retry handling
+  assert.match(settingsPageSource, /await apiRequest\("\/auth\/me", "GET"\)/);
+  assert.match(settingsPageSource, /profileLoadError/);
+  assert.match(settingsPageSource, /Unable to load profile settings/);
+
+  // Settings page refuses to fake success or update cached state unless server returns confirmed data
+  assert.match(
+    settingsPageSource,
+    /if \(!res \|\| res\.success !== true \|\| !savedUser \|\| typeof savedUser !== "object"\)/
+  );
+  assert.doesNotMatch(settingsPageSource, /syncCachedUser\(savedUser \|\| payload\)/);
+  assert.match(settingsPageSource, /setProfile\(\(current\) => \(\{\s*\.\.\.current,\s*name: e\.target\.value\s*\}\)\)/);
+  assert.match(settingsPageSource, /statusRes\.data\.graduationYearVerified \|\|\s*statusRes\.data\.status === "approved" \|\|\s*lockedFromUser/);
 });
