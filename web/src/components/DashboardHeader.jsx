@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -20,6 +20,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { useSidebar } from "@/context/SidebarContext";
+import StudentVerificationReminderModal from "@/components/StudentVerificationReminderModal";
 import { notificationService, authService, tokenStorage } from "@/services/apiClient";
 import { getUserRole, useAuth } from "@/hooks/useAuth";
 import {
@@ -47,7 +48,16 @@ export default function DashboardHeader({
   const [notifications, setNotifications] = useState([]);
   const [planToast, setPlanToast] = useState("");
   const [showVerifyReminder, setShowVerifyReminder] = useState(false);
+  const verifyTimerRef = useRef(null);
   const { user, authResolved, hasSession } = useAuth();
+
+  const dismissVerifyReminder = useCallback(() => {
+    if (verifyTimerRef.current) {
+      clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
+    }
+    setShowVerifyReminder(false);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -138,11 +148,17 @@ export default function DashboardHeader({
     if (!consumeLoginVerificationReminder(user, storage)) return;
 
     setShowVerifyReminder(true);
-    const timer = setTimeout(() => {
+    verifyTimerRef.current = setTimeout(() => {
+      verifyTimerRef.current = null;
       setShowVerifyReminder(false);
     }, LOGIN_VERIFICATION_REMINDER_DURATION_MS);
 
-    return () => clearTimeout(timer);
+    return () => {
+      if (verifyTimerRef.current) {
+        clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = null;
+      }
+    };
   }, [authResolved, hasSession, user]);
 
   const routeRole = pathname.startsWith("/company")
@@ -645,36 +661,11 @@ export default function DashboardHeader({
         </div>
       )}
     </header>
-    {showVerifyReminder && role === "student" && (
-      <div
-        id="login-verification-reminder"
-        data-testid="login-verification-reminder"
-        role="status"
-        aria-live="polite"
-        className="fixed top-14 sm:top-16 left-0 md:left-[220px] right-0 z-[55] px-4 sm:px-8 pt-2 pointer-events-none flex justify-center"
-      >
-        <Link
-          href="/verification"
-          onClick={() => setShowVerifyReminder(false)}
-          className="pointer-events-auto w-full max-w-3xl rounded-2xl border-2 border-[#4B9C93] bg-[#0F4C45] text-white shadow-lg px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#135D54] transition-colors"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <ShieldCheck className="w-5 h-5 text-[#99F6E4] shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-bold leading-snug">
-                Verify your student profile
-              </p>
-              <p className="text-[11px] sm:text-xs text-[#CCFBF1] truncate">
-                Upload your student ID card to unlock saved internships and full role details.
-              </p>
-            </div>
-          </div>
-          <span className="shrink-0 rounded-full bg-white text-[#0F4C45] px-3 py-1 text-xs font-bold">
-            Verify Now →
-          </span>
-        </Link>
-      </div>
-    )}
+    <StudentVerificationReminderModal
+      isOpen={showVerifyReminder && role === "student"}
+      onClose={dismissVerifyReminder}
+      onNavigate={dismissVerifyReminder}
+    />
     </>
   );
 }

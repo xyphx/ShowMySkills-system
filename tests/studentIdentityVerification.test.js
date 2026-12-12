@@ -33,6 +33,14 @@ import {
   sortVerificationRequestsFifo,
   validateStudentIdFile,
 } from '../web/src/features/verification/verificationUtils.mjs';
+import {
+  VERIFICATION_REMINDER_PATH,
+  getModalFocusableElements,
+  getNextTrapTarget,
+  lockBodyScroll,
+  processReminderKeyDown,
+  restoreReminderFocus,
+} from '../web/src/features/verification/reminderModalUtils.mjs';
 import { resolveStudentActionGate } from '../web/src/features/internships/feedUtils.mjs';
 
 function createMockRes() {
@@ -809,4 +817,89 @@ test('Student Settings Layout: single Resume section after Bio & Career Statemen
   assert(verificationSection.includes('handleSubmitStudentVerification'));
   // Must not render a nested <form> inside the outer Settings profile <form>
   assert(!verificationSection.includes('<form'));
+});
+
+test('Student verification reminder modal: centered blurred dialog, navigation, Escape/close dismissal, focus & scroll lock recovery', async () => {
+  // 1. Target navigation route stays wired to the verification page
+  assert.equal(VERIFICATION_REMINDER_PATH, '/verification');
+
+  // 2. Focusable elements + Tab / Shift+Tab wrap inside the modal + Escape closes it
+  const closeBtn = { id: 'close', focused: false, focus() { this.focused = true; } };
+  const ctaLink = { id: 'cta', focused: false, focus() { this.focused = true; } };
+  const mockContainer = {
+    querySelectorAll: () => [closeBtn, ctaLink],
+  };
+  const focusables = getModalFocusableElements(mockContainer);
+  assert.deepEqual(focusables, [closeBtn, ctaLink]);
+
+  assert.equal(getNextTrapTarget({ focusableElements: focusables, activeElement: ctaLink, shiftKey: false }), closeBtn);
+  assert.equal(getNextTrapTarget({ focusableElements: focusables, activeElement: closeBtn, shiftKey: true }), ctaLink);
+
+  let dismissedReason = null;
+  const escOutcome = processReminderKeyDown({
+    key: 'Escape',
+    focusableElements: focusables,
+    onDismiss: (reason) => { dismissedReason = reason; },
+  });
+  assert.equal(escOutcome.handled, true);
+  assert.equal(escOutcome.action, 'close');
+  assert.equal(dismissedReason, 'escape');
+
+  const tabOutcome = processReminderKeyDown({
+    key: 'Tab',
+    shiftKey: false,
+    activeElement: ctaLink,
+    focusableElements: focusables,
+  });
+  assert.deepEqual(tabOutcome, { handled: true, action: 'trap', target: closeBtn });
+
+  // 3. Body scroll lock restores previous overflow value cleanly after closing (idempotent)
+  const triggerElement = { focused: false, focus() { this.focused = true; } };
+  const mockDoc = {
+    body: { style: { overflow: 'auto' } },
+    contains: (el) => el === triggerElement,
+  };
+  const unlockScroll = lockBodyScroll(mockDoc);
+  assert.equal(mockDoc.body.style.overflow, 'hidden');
+  unlockScroll();
+  unlockScroll();
+  assert.equal(mockDoc.body.style.overflow, 'auto');
+
+  // 4. Focus restoration skips body and restores to prior interactive element if still mounted
+  assert.equal(restoreReminderFocus(mockDoc.body, mockDoc), false);
+  assert.equal(restoreReminderFocus(triggerElement, mockDoc), true);
+  assert.equal(triggerElement.focused, true);
+
+  // 5. DashboardHeader and StudentVerificationReminderModal UI contracts
+  const headerSource = await fs.readFile(
+    new URL('../web/src/components/DashboardHeader.jsx', import.meta.url),
+    'utf-8'
+  );
+  const modalSource = await fs.readFile(
+    new URL('../web/src/components/StudentVerificationReminderModal.jsx', import.meta.url),
+    'utf-8'
+  );
+
+  assert(headerSource.includes('StudentVerificationReminderModal'));
+  assert(headerSource.includes('isOpen={showVerifyReminder && role === "student"}'));
+  assert(headerSource.includes('dismissVerifyReminder'));
+  assert(headerSource.includes('LOGIN_VERIFICATION_REMINDER_DURATION_MS'));
+  assert(!headerSource.includes('Verify Now →'), 'Old horizontal banner markup should be removed from DashboardHeader');
+
+  // Modal renders via full-screen dimmed + blurred portal backdrop and unmounts cleanly when closed
+  assert(modalSource.includes('createPortal'));
+  assert(modalSource.includes('fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm'));
+  assert(modalSource.includes('if (!isOpen || !mounted || typeof document === "undefined") {\n    return null;'));
+  assert(modalSource.includes('role="dialog"'));
+  assert(modalSource.includes('aria-modal="true"'));
+  assert(modalSource.includes('aria-labelledby="verification-reminder-title"'));
+  assert(modalSource.includes('aria-describedby="verification-reminder-description"'));
+  assert(modalSource.includes('max-w-[340px] sm:max-w-[360px]'));
+  assert(modalSource.includes('Student Verification Needed'));
+  assert(modalSource.includes('Verify Profile'));
+  assert(modalSource.includes('href={VERIFICATION_REMINDER_PATH}'));
+  assert(modalSource.includes('aria-label="Close verification reminder"'));
+  assert(modalSource.includes('handleDismiss("backdrop")'));
+  assert(modalSource.includes('shouldRestoreFocusRef.current = false'));
+  assert(modalSource.includes('unlockScroll()'));
 });
