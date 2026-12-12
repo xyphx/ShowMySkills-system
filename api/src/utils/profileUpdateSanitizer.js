@@ -48,6 +48,8 @@ const companyArrayAllowLists = {
   certifications: new Set(['name', 'issuingBody', 'validationDate']),
 };
 
+const VALID_SKILL_LEVELS = new Set(['beginner', 'intermediate', 'advanced', 'expert']);
+
 const sanitizeItems = (items, allowedFields) => {
   if (!Array.isArray(items)) return items;
   return items
@@ -55,12 +57,16 @@ const sanitizeItems = (items, allowedFields) => {
     .map((item) => Object.fromEntries(
       Object.entries(item)
         .filter(([field]) => allowedFields.has(field))
-        .map(([field, value]) => [
-          field,
-          field === 'tags' && Array.isArray(value)
-            ? value.filter((tag) => typeof tag === 'string')
-            : value,
-        ])
+        .map(([field, value]) => {
+          if (field === 'tags' && Array.isArray(value)) {
+            return [field, value.filter((tag) => typeof tag === 'string')];
+          }
+          if (field === 'level' && allowedFields.has('name')) {
+            const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+            return [field, VALID_SKILL_LEVELS.has(normalized) ? normalized : 'intermediate'];
+          }
+          return [field, value];
+        })
     ));
 };
 

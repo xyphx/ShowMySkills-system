@@ -46,6 +46,7 @@ test("profile page navigates edit, upload resume, and completion actions to /set
 
 test("student Settings camera opens avatar picker and saves the returned profile icon", async () => {
   const settings = await read("../web/src/app/settings/page.jsx");
+  const config = await read("../web/src/features/settings/roleSettingsConfig.mjs");
   assert.match(settings, /const avatarInput = useRef\(null\)/);
   assert.match(settings, /ref=\{avatarInput\} type="file" accept="image\/jpeg,image\/png,image\/webp"/);
   assert.match(settings, /onClick=\{\(\) => avatarInput\.current\?\.click\(\)\}/);
@@ -53,7 +54,8 @@ test("student Settings camera opens avatar picker and saves the returned profile
   assert.match(settings, /uploadService\.uploadAvatar\(file\)/);
   assert.match(settings, /setProfileIcon\(avatarUrl\)/);
   assert.match(settings, /setProfileIcon\(user\.profileIcon \|\| user\.avatarUrl \|\| ""\)/);
-  assert.match(settings, /profileIcon: user\.profileIcon \|\| user\.avatarUrl/);
+  assert.match(settings, /mapUserToSettingsProfile\(user, parsedPhone\)/);
+  assert.match(config, /profileIcon: user\.profileIcon \|\| user\.avatarUrl/);
 });
 
 test("profile view model maps API fields to the header display contract", () => {

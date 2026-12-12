@@ -16,8 +16,11 @@ import {
   buildNotificationUpdatePayload,
   parseCommaSeparatedInterests,
   formatInterestsInput,
+  mapUserToSettingsProfile,
+  normalizeOptionalWebUrl,
   STUDENT_EXPERIENCE_LEVELS,
 } from '../web/src/features/settings/roleSettingsConfig.mjs';
+import { getMissingStudentProfileFields } from '../web/src/features/profile/profileUtils.mjs';
 import { sanitizeProfileUpdate } from '../api/src/utils/profileUpdateSanitizer.js';
 import { validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
 
@@ -571,8 +574,13 @@ test('Student Settings Interests: parses comma-separated values, trims whitespac
     (err) => err.statusCode === 403
   );
 
+  const roleSettingsConfigSource = fs.readFileSync(
+    path.resolve(__dirname, '../web/src/features/settings/roleSettingsConfig.mjs'),
+    'utf-8'
+  );
   assert.ok(settingsPageSource.includes('id="settings-student-interests"'));
-  assert.ok(settingsPageSource.includes('formatInterestsInput(user.interests)'));
+  assert.ok(settingsPageSource.includes('mapUserToSettingsProfile('));
+  assert.ok(roleSettingsConfigSource.includes('interests: formatInterestsInput(user.interests)'));
 });
 
 test('Student Experience Level: exposes student-relevant options, accepts them in validator & schema, and preserves legacy stored values', async () => {
@@ -620,4 +628,136 @@ test('Student Experience Level: exposes student-relevant options, accepts them i
   assert.equal(nextCalled, false);
   assert.equal(rejected, true);
   assert.equal(badRes.statusCode, 400);
+});
+
+test('Student Profile Save & Reload: skills, projects, certifications, achievements, interests, experienceLevel persist and yield 100% completion', async (t) => {
+  const apiClientSource = fs.readFileSync(
+    path.resolve(__dirname, '../web/src/services/apiClient.js'),
+    'utf-8'
+  );
+  assert.ok(apiClientSource.includes('cache: "no-store"'));
+
+  // URL normalization handles bare domains & blocks javascript:
+  assert.deepEqual(normalizeOptionalWebUrl('github.com/student/repo', 'Repository URL'), {
+    isValid: true,
+    value: 'https://github.com/student/repo',
+  });
+  assert.equal(normalizeOptionalWebUrl('javascript:alert(1)', 'Portfolio URL').isValid, false);
+
+  const origFindById = User.findById;
+  const origFindByIdAndUpdate = User.findByIdAndUpdate;
+
+  let storedUser = {
+    _id: 'stu-persist-1',
+    name: 'Dev Student',
+    email: 'dev@uni.edu',
+    role: 'student',
+    profileIcon: '/uploads/avatars/dev.png',
+    resumeUrl: '/uploads/resumes/dev.pdf',
+    completionPercentage: 30,
+    skills: [],
+    interests: [],
+    projects: [],
+    certifications: [],
+    achievements: [],
+  };
+
+  const wrapUserDoc = (obj) => ({
+    ...obj,
+    toObject: () => ({ ...obj }),
+    save: async function () {
+      storedUser = { ...obj };
+      return this;
+    },
+  });
+
+  User.findById = (id) => {
+    const doc = id === storedUser._id ? wrapUserDoc(storedUser) : null;
+    const promise = Promise.resolve(doc);
+    promise.select = async () => doc;
+    return promise;
+  };
+  User.findByIdAndUpdate = (id, update) => {
+    if (id === storedUser._id && update?.$set) {
+      storedUser = { ...storedUser, ...update.$set };
+    }
+    const updatedDoc = wrapUserDoc(storedUser);
+    return {
+      select: async () => updatedDoc,
+    };
+  };
+
+  t.after(() => {
+    User.findById = origFindById;
+    User.findByIdAndUpdate = origFindByIdAndUpdate;
+  });
+
+  const payload = buildProfileUpdatePayload('student', {
+    name: 'Dev Student',
+    headline: 'Backend Developer',
+    college: 'IIIT',
+    course: 'B.Tech',
+    branch: 'CSE',
+    location: 'Kochi',
+    gradYear: '2027',
+    experienceLevel: 'Internship Experience',
+    phone: '+91 9876543210',
+    bio: '',
+    openToWorkMessage: '',
+    portfolioUrl: '',
+    github: '',
+    linkedin: '',
+    interests: ' Systems ,  , AI , Cloud , ',
+    skills: [{ name: 'Node.js', level: 'Intermediate' }],
+    projects: [
+      {
+        id: 'proj-1',
+        title: 'CampusAPI',
+        description: 'Fast REST API',
+        tags: 'Node, MongoDB',
+        repoUrl: 'github.com/student/campus-api',
+        liveUrl: '',
+      },
+    ],
+    certifications: [
+      { name: 'Node Certified', issuingOrganization: 'OpenJS', validationDate: '2026-02-15' },
+    ],
+    achievements: [{ achievement: 'Hackathon Finalist', year: '2025' }],
+  });
+
+  let validated = false;
+  const req = { body: structuredClone(payload) };
+  validateProfileUpdate(req, createMockResponse(), () => {
+    validated = true;
+  });
+  assert.equal(validated, true);
+
+  const saved = await userService.updateProfile(storedUser._id, req.body, { actorRole: 'student' });
+  assert.equal(saved.completionPercentage, 100);
+  assert.equal(saved.experienceLevel, 'Internship Experience');
+  assert.deepEqual(saved.interests, ['Systems', 'AI', 'Cloud']);
+  assert.deepEqual(saved.skills, [{ name: 'Node.js', level: 'intermediate' }]);
+  assert.equal(saved.projects[0].title, 'CampusAPI');
+  assert.equal(saved.projects[0].repoUrl, 'https://github.com/student/campus-api');
+  assert.equal(saved.certifications[0].name, 'Node Certified');
+  assert.equal(saved.achievements[0].achievement, 'Hackathon Finalist');
+
+  // Reopen Settings / Profile via GET /auth/me equivalent
+  const reloaded = await userService.getCurrentUserById(storedUser._id);
+  assert.equal(reloaded.completionPercentage, 100);
+  assert.deepEqual(getMissingStudentProfileFields(reloaded), []);
+
+  const hydratedSettings = mapUserToSettingsProfile(reloaded, {
+    countryCode: '+91',
+    phoneNumber: '9876543210',
+  });
+  assert.equal(hydratedSettings.experienceLevel, 'Internship Experience');
+  assert.equal(hydratedSettings.interests, 'Systems, AI, Cloud');
+  assert.deepEqual(hydratedSettings.skills, [{ name: 'Node.js', level: 'intermediate' }]);
+  assert.equal(hydratedSettings.projects[0].title, 'CampusAPI');
+  assert.equal(hydratedSettings.projects[0].tags, 'Node, MongoDB');
+  assert.equal(hydratedSettings.certifications[0].name, 'Node Certified');
+  assert.equal(hydratedSettings.certifications[0].validationDate, '2026-02-15');
+  assert.equal(hydratedSettings.achievements[0].achievement, 'Hackathon Finalist');
+  assert.equal(hydratedSettings.achievements[0].year, '2025');
 });

@@ -46,7 +46,8 @@ import {
   getSettingsConfigForRole,
   buildProfileUpdatePayload,
   buildNotificationUpdatePayload,
-  formatInterestsInput,
+  mapUserToSettingsProfile,
+  normalizeOptionalWebUrl,
   STUDENT_EXPERIENCE_LEVELS,
 } from "@/features/settings/roleSettingsConfig.mjs";
 import {
@@ -83,12 +84,6 @@ function syncCachedUser(updatedUser) {
     window.dispatchEvent(new Event("storage"));
     window.dispatchEvent(new CustomEvent("user-updated", { detail: merged }));
   } catch {}
-}
-
-function toDateInput(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
 }
 
 export default function SettingsPage() {
@@ -229,73 +224,7 @@ export default function SettingsPage() {
       }
 
       const parsedPhone = parseProfilePhone(user.phone);
-      setProfile({
-        name: user.name || "",
-        email: user.email || "",
-        college: user.college || user.collegeProfile?.collegeName || "",
-        course: user.course || "",
-        branch: user.branch || "",
-        department: user.branch || user.course || "",
-        gradYear: user.graduationYear ? user.graduationYear.toString() : "",
-        experienceLevel: user.experienceLevel || "",
-        openToWorkMessage: user.openToWorkMessage || "",
-        headline: user.headline || "",
-        phone: user.phone || "",
-        phoneCountryCode: parsedPhone.countryCode,
-        phoneNumber: parsedPhone.phoneNumber,
-        location: user.location || "",
-        bio: user.bio || "",
-        portfolioUrl: user.portfolioUrl || "",
-        github: user.githubUrl || user.github || "",
-        linkedin: user.linkedinUrl || user.linkedin || "",
-        profileIcon: user.profileIcon || user.avatarUrl || user.companyProfile?.logo || "",
-        resumeUrl: user.resumeUrl || "",
-        skills: Array.isArray(user.skills)
-          ? user.skills.map((skill) => ({
-              name: typeof skill === "string" ? skill : skill?.name || "",
-              level: typeof skill === "object" && skill ? skill.level || "intermediate" : "intermediate",
-            }))
-          : [],
-        interests: formatInterestsInput(user.interests),
-        projects: Array.isArray(user.projects)
-          ? user.projects.map((project) => ({
-              id: project?.id || "",
-              title: project?.title || "",
-              description: project?.description || "",
-              tags: Array.isArray(project?.tags) ? project.tags.join(", ") : "",
-              verified: Boolean(project?.verified),
-              repoUrl: project?.repoUrl || "",
-              liveUrl: project?.liveUrl || "",
-            }))
-          : [],
-        certifications: Array.isArray(user.certifications)
-          ? user.certifications.map((item) => ({
-              name: item?.name || "",
-              issuingOrganization: item?.issuingOrganization || "",
-              validationDate: toDateInput(item?.validationDate),
-            }))
-          : [],
-        achievements: Array.isArray(user.achievements)
-          ? user.achievements.map((item) => ({
-              achievement: item?.achievement || "",
-              year: item?.year ? String(item.year) : "",
-            }))
-          : [],
-        // Company fields
-        companyName: user.companyProfile?.companyName || user.name || "",
-        tagline: user.companyProfile?.tagline || user.headline || "",
-        industryType: user.companyProfile?.industryType || "",
-        companySize: user.companyProfile?.companySize || "",
-        website: user.companyProfile?.website || "",
-        companyLinkedin: user.companyProfile?.linkedin || "",
-        aboutCompany: user.companyProfile?.aboutCompany || user.bio || "",
-        // College fields
-        collegeName: user.collegeProfile?.collegeName || user.name || "",
-        collegeType: user.collegeProfile?.collegeType || "",
-        collegeWebsite: user.collegeProfile?.website || "",
-        collegeLinkedin: user.collegeProfile?.linkedin || "",
-        aboutCollege: user.collegeProfile?.aboutCollege || user.bio || "",
-      });
+      setProfile(mapUserToSettingsProfile(user, parsedPhone));
       setProfileIcon(user.profileIcon || user.avatarUrl || "");
 
 
@@ -447,6 +376,10 @@ export default function SettingsPage() {
         : await uploadService.uploadAvatar(file);
       const avatarUrl = res?.data?.url || res?.url;
       const fileId = res?.data?.fileId || null;
+      const completionUpdate =
+        res?.data?.completionPercentage !== undefined
+          ? { completionPercentage: res.data.completionPercentage }
+          : {};
       if (avatarUrl) {
         setProfileIcon(avatarUrl);
         syncCachedUser(
@@ -454,6 +387,7 @@ export default function SettingsPage() {
             ? {
                 profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
+                ...completionUpdate,
                 companyProfile: {
                   logo: avatarUrl,
                   ...(fileId ? { logoFileId: fileId } : {}),
@@ -462,6 +396,7 @@ export default function SettingsPage() {
             : {
                 profileIcon: avatarUrl,
                 ...(fileId ? { profileIconFileId: fileId } : {}),
+                ...completionUpdate,
               }
         );
         setAvatarSuccess(
@@ -488,13 +423,18 @@ export default function SettingsPage() {
     setAvatarUploading(true);
     try {
       const isCompany = effectiveRole === "company";
-      await apiRequest(isCompany ? "/upload/logo" : "/upload/avatar", "DELETE");
+      const removeRes = await apiRequest(isCompany ? "/upload/logo" : "/upload/avatar", "DELETE");
+      const completionUpdate =
+        removeRes?.data?.completionPercentage !== undefined
+          ? { completionPercentage: removeRes.data.completionPercentage }
+          : {};
       setProfile((prev) => ({ ...prev, profileIcon: "" }));
       syncCachedUser(
         isCompany
           ? {
               profileIcon: null,
               profileIconFileId: null,
+              ...completionUpdate,
               companyProfile: {
                 logo: "",
                 logoFileId: null,
@@ -503,6 +443,7 @@ export default function SettingsPage() {
           : {
               profileIcon: null,
               profileIconFileId: null,
+              ...completionUpdate,
             }
       );
       setAvatarSuccess(isCompany ? "Company logo removed." : "Profile photo removed.");
@@ -566,9 +507,50 @@ export default function SettingsPage() {
         showBanner(gradErr, "error");
         return;
       }
+
+      const portfolioCheck = normalizeOptionalWebUrl(profile.portfolioUrl, "Portfolio URL");
+      if (!portfolioCheck.isValid) {
+        showBanner(portfolioCheck.error, "error");
+        return;
+      }
+      const githubCheck = normalizeOptionalWebUrl(profile.github, "GitHub URL");
+      if (!githubCheck.isValid) {
+        showBanner(githubCheck.error, "error");
+        return;
+      }
+      const linkedinCheck = normalizeOptionalWebUrl(profile.linkedin, "LinkedIn URL");
+      if (!linkedinCheck.isValid) {
+        showBanner(linkedinCheck.error, "error");
+        return;
+      }
+
+      const normalizedProjects = [];
+      for (let i = 0; i < (profile.projects || []).length; i += 1) {
+        const proj = profile.projects[i];
+        const repoCheck = normalizeOptionalWebUrl(proj?.repoUrl, `Project ${i + 1} repository URL`);
+        if (!repoCheck.isValid) {
+          showBanner(repoCheck.error, "error");
+          return;
+        }
+        const liveCheck = normalizeOptionalWebUrl(proj?.liveUrl, `Project ${i + 1} live URL`);
+        if (!liveCheck.isValid) {
+          showBanner(liveCheck.error, "error");
+          return;
+        }
+        normalizedProjects.push({
+          ...proj,
+          repoUrl: repoCheck.value,
+          liveUrl: liveCheck.value,
+        });
+      }
+
       profileToSave = {
         ...profile,
         phone: phoneValidation.value,
+        portfolioUrl: portfolioCheck.value,
+        github: githubCheck.value,
+        linkedin: linkedinCheck.value,
+        projects: normalizedProjects,
         graduationYear: profile.gradYear,
         graduationYearLocked: graduationYearVerified,
       };
@@ -584,11 +566,20 @@ export default function SettingsPage() {
     setFeedback(null);
     try {
       const res = await apiRequest("/auth/me", "PUT", payload);
-      syncCachedUser(res?.data || payload);
-      if (effectiveRole === "student") {
+      if (res?.success === false) {
+        throw new Error(res.message || "Failed to update profile settings.");
+      }
+      const savedUser = res?.data;
+      syncCachedUser(savedUser || payload);
+      if (savedUser) {
         setProfile((current) => ({
           ...current,
-          interests: formatInterestsInput(res?.data?.interests ?? payload.interests),
+          ...mapUserToSettingsProfile(savedUser, parseProfilePhone(savedUser.phone)),
+        }));
+      } else if (effectiveRole === "student") {
+        setProfile((current) => ({
+          ...current,
+          ...mapUserToSettingsProfile({ ...profileToSave, ...payload }, parseProfilePhone(profileToSave.phone)),
         }));
       }
       showBanner("Profile settings updated successfully!", "success");
@@ -819,6 +810,7 @@ export default function SettingsPage() {
               {/* Tab 1: Role-Specific Profile Info */}
               {activeTab === "profile" && (
                 <form
+                  noValidate
                   onSubmit={handleSaveProfile}
                   className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-xs space-y-6"
                 >
@@ -1530,9 +1522,15 @@ export default function SettingsPage() {
                         </div>
                         <ResumeManager
                           resumeUrl={profile.resumeUrl}
-                          onUploaded={(resumeUrl) =>
-                            setProfile((current) => ({ ...current, resumeUrl }))
-                          }
+                          onUploaded={(resumeUrl, resumeData) => {
+                            setProfile((current) => ({ ...current, resumeUrl }));
+                            syncCachedUser({
+                              resumeUrl,
+                              ...(resumeData?.completionPercentage !== undefined
+                                ? { completionPercentage: resumeData.completionPercentage }
+                                : {}),
+                            });
+                          }}
                         />
                       </div>
 
