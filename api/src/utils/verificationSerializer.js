@@ -8,6 +8,57 @@ const formatDefaultDocumentLabel = (side, mimeType = '') => {
 };
 
 /**
+ * Resolve the latest administrator message attached to a verification request
+ * without exposing raw document references or internal actor identifiers.
+ */
+export function extractLatestAdminMessageFromRequest(source) {
+  if (!source) return null;
+
+  let auditMsg = null;
+  let auditTs = -1;
+
+  if (Array.isArray(source.auditHistory)) {
+    source.auditHistory.forEach((entry, idx) => {
+      if (entry?.action !== 'message_sent') return;
+      const text = typeof entry?.note === 'string' ? entry.note.trim() : '';
+      if (!text) return;
+      const ts = entry.timestamp ? new Date(entry.timestamp).getTime() : 0;
+      const normalizedTs = Number.isFinite(ts) ? ts : 0;
+      if (!auditMsg || normalizedTs > auditTs || (normalizedTs === auditTs && idx > -1)) {
+        auditTs = normalizedTs;
+        auditMsg = {
+          message: text,
+          timestamp: entry.timestamp || null,
+        };
+      }
+    });
+  }
+
+  const directRaw =
+    source.latestAdminMessage && typeof source.latestAdminMessage === 'object'
+      ? source.latestAdminMessage.message
+      : source.latestAdminMessage;
+  const directText = typeof directRaw === 'string' ? directRaw.trim() : '';
+
+  if (directText) {
+    const directTimestamp =
+      (source.latestAdminMessage && typeof source.latestAdminMessage === 'object'
+        ? source.latestAdminMessage.timestamp
+        : source.latestAdminMessageAt) || null;
+    const directTs = directTimestamp ? new Date(directTimestamp).getTime() : 0;
+    const normalizedDirectTs = Number.isFinite(directTs) ? directTs : 0;
+    if (!auditMsg || normalizedDirectTs >= auditTs) {
+      return {
+        message: directText,
+        timestamp: directTimestamp,
+      };
+    }
+  }
+
+  return auditMsg;
+}
+
+/**
  * Strip raw storage URLs and file IDs from VerificationRequest objects
  * before returning them in API responses.
  */
@@ -111,6 +162,7 @@ export function sanitizeVerificationRequest(doc, { viewerRole = 'student' } = {}
     status: source.status || 'pending',
     holdReason: source.holdReason || '',
     rejectionReason: source.rejectionReason || '',
+    latestAdminMessage: extractLatestAdminMessageFromRequest(source),
     changesRequested: Boolean(source.changesRequested),
     canResubmit: canResubmitStudentVerification(source.status, source),
     reviewedBy: source.reviewedBy || null,

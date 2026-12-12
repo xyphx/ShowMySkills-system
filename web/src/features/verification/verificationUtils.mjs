@@ -335,3 +335,104 @@ export function buildStagedBatchPayload(requests = [], draftsById = {}) {
   }
   return decisions;
 }
+
+export function getSubmittedVerificationDetails(request) {
+  if (!request) return [];
+  const entries = [];
+
+  const institution = typeof request.institution === "string" ? request.institution.trim() : "";
+  if (institution) {
+    entries.push({
+      key: "institution",
+      label: "College / University",
+      value: institution,
+    });
+  }
+
+  const department = typeof request.department === "string" ? request.department.trim() : "";
+  if (department) {
+    entries.push({
+      key: "department",
+      label: "Department / Branch",
+      value: department,
+    });
+  }
+
+  const rawGradYear =
+    request.confirmedGraduationYear ??
+    request.graduationYear ??
+    request.studentSuppliedGraduationYear ??
+    null;
+  if (rawGradYear !== null && rawGradYear !== undefined && String(rawGradYear).trim() !== "") {
+    entries.push({
+      key: "graduationYear",
+      label: "Graduation Year",
+      value: String(rawGradYear).trim(),
+      isGradYear: true,
+    });
+  }
+
+  const notes = typeof request.notes === "string" ? request.notes.trim() : "";
+  if (notes) {
+    entries.push({
+      key: "notes",
+      label: "Additional Note",
+      value: notes,
+    });
+  }
+
+  return entries;
+}
+
+export function getLatestAdminVerificationMessage(request, fallbackMessage = null) {
+  const direct = request?.latestAdminMessage;
+  if (direct) {
+    if (typeof direct === "string" && direct.trim()) {
+      return { message: direct.trim(), timestamp: null };
+    }
+    if (typeof direct === "object" && typeof direct.message === "string" && direct.message.trim()) {
+      return {
+        message: direct.message.trim(),
+        timestamp: direct.timestamp || null,
+      };
+    }
+  }
+
+  if (Array.isArray(request?.auditHistory)) {
+    let best = null;
+    let bestTs = -1;
+    request.auditHistory.forEach((entry) => {
+      if (entry?.action !== "message_sent") return;
+      const text = typeof entry.note === "string" ? entry.note.trim() : "";
+      if (!text) return;
+      const ts = entry.timestamp ? new Date(entry.timestamp).getTime() : 0;
+      const normalizedTs = Number.isFinite(ts) ? ts : 0;
+      if (!best || normalizedTs >= bestTs) {
+        bestTs = normalizedTs;
+        best = {
+          message: text,
+          timestamp: entry.timestamp || null,
+        };
+      }
+    });
+    if (best) return best;
+  }
+
+  if (fallbackMessage) {
+    if (typeof fallbackMessage === "string" && fallbackMessage.trim()) {
+      return { message: fallbackMessage.trim(), timestamp: null };
+    }
+    if (
+      typeof fallbackMessage === "object" &&
+      typeof fallbackMessage.message === "string" &&
+      fallbackMessage.message.trim()
+    ) {
+      return {
+        message: fallbackMessage.message.trim(),
+        timestamp: fallbackMessage.timestamp || null,
+      };
+    }
+  }
+
+  return null;
+}

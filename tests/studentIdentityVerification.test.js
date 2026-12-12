@@ -19,7 +19,10 @@ import {
   validateUploadedFile,
 } from '../api/src/services/uploadService.js';
 import { sanitizeUserForClient, validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
-import { sanitizeVerificationRequest } from '../api/src/utils/verificationSerializer.js';
+import {
+  extractLatestAdminMessageFromRequest,
+  sanitizeVerificationRequest,
+} from '../api/src/utils/verificationSerializer.js';
 import {
   PENDING_DISCOVERY_ACTION_LIMIT,
   evaluateStudentEligibility,
@@ -31,6 +34,8 @@ import {
   canStudentSubmitVerification,
   clearLoginVerificationReminderState,
   consumeLoginVerificationReminder,
+  getLatestAdminVerificationMessage,
+  getSubmittedVerificationDetails,
   isDraftDecisionValid,
   markLoginVerificationReminderPending,
   mergeStudentIdFileSelection,
@@ -1247,12 +1252,193 @@ test('Multi-document verification: accepted combinations, invalid PDF+image mix,
   assert(verificationPageSource.includes('Additional Note (Optional)'));
   assert(verificationPageSource.includes('Optional note for the verification team.'));
   assert(!verificationPageSource.includes('Notes for Reviewer'));
-  assert(verificationPageSource.includes('Choose files'));
-  assert(verificationPageSource.includes('Open camera'));
+  assert(verificationPageSource.includes('Upload ID'));
+  assert(verificationPageSource.includes('Upload file'));
+  assert(verificationPageSource.includes('Use camera'));
   assert(verificationPageSource.includes('Add back of ID (Optional)'));
   assert(verificationPageSource.includes('mergeStudentIdFileSelection'));
   assert(verificationPageSource.includes('validateStudentIdSelection'));
 
   assert(adminPageSource.includes('admin-doc-tab-${doc.side}-${idx}'));
   assert(adminPageSource.includes('fetchDocumentBlob(selectedVer.id, docIdx)'));
+});
+
+test('Student status card: omits ID preview buttons, shows non-empty submitted details, and surfaces latest admin message across pending & rejected states', async (t) => {
+  // 1. Submitted metadata extraction omits empty fields cleanly
+  assert.deepEqual(
+    getSubmittedVerificationDetails({
+      institution: 'CET Trivandrum',
+      department: '  ',
+      graduationYear: 2027,
+      notes: '',
+    }),
+    [
+      { key: 'institution', label: 'College / University', value: 'CET Trivandrum' },
+      { key: 'graduationYear', label: 'Graduation Year', value: '2027', isGradYear: true },
+    ]
+  );
+
+  assert.deepEqual(
+    getSubmittedVerificationDetails({
+      institution: 'NIT Calicut',
+      department: 'Computer Science',
+      confirmedGraduationYear: 2028,
+      notes: 'Front & back attached',
+    }),
+    [
+      { key: 'institution', label: 'College / University', value: 'NIT Calicut' },
+      { key: 'department', label: 'Department / Branch', value: 'Computer Science' },
+      { key: 'graduationYear', label: 'Graduation Year', value: '2028', isGradYear: true },
+      { key: 'notes', label: 'Additional Note', value: 'Front & back attached' },
+    ]
+  );
+
+  // 2. Latest admin message resolves from message_sent audit entries or direct fields for pending/rejected
+  const t1 = '2026-12-10T10:00:00.000Z';
+  const t2 = '2026-12-11T12:00:00.000Z';
+  const pendingReqWithMsg = {
+    _id: new mongoose.Types.ObjectId().toString(),
+    user: 'stu-1',
+    role: 'student',
+    type: 'College ID Document',
+    status: 'pending',
+    docFileId: 'private-id-secret',
+    docUrl: 'https://private.storage/secret',
+    institution: 'CET',
+    auditHistory: [
+      { action: 'submitted', note: 'Student submitted verification request', timestamp: t1 },
+      { action: 'message_sent', actorRole: 'admin', note: 'Checking registrar confirmation.', timestamp: t1 },
+      { action: 'message_sent', actorRole: 'admin', note: 'Please upload a clearer photo of the back.', timestamp: t2 },
+    ],
+  };
+
+  assert.deepEqual(extractLatestAdminMessageFromRequest(pendingReqWithMsg), {
+    message: 'Please upload a clearer photo of the back.',
+    timestamp: t2,
+  });
+
+  const sanitizedPending = sanitizeVerificationRequest(pendingReqWithMsg, { viewerRole: 'student' });
+  assert.deepEqual(sanitizedPending.latestAdminMessage, {
+    message: 'Please upload a clearer photo of the back.',
+    timestamp: t2,
+  });
+  assert.equal(sanitizedPending.docFileId, undefined);
+  assert.equal(sanitizedPending.docUrl, undefined);
+
+  assert.deepEqual(getLatestAdminVerificationMessage(sanitizedPending), {
+    message: 'Please upload a clearer photo of the back.',
+    timestamp: t2,
+  });
+
+  // 3. getMyStatus surfaces admin message in both pending & rejected states (plus Notification fallback) without leaking private ID fields
+  const stuId = new mongoose.Types.ObjectId().toString();
+  const reqId = new mongoose.Types.ObjectId().toString();
+  const origUserFindById = User.findById;
+  const origVerFind = VerificationRequest.find;
+  const origNotifFindOne = Notification.findOne;
+
+  let activeReq = {
+    _id: reqId,
+    user: stuId,
+    role: 'student',
+    type: 'College ID Document',
+    institution: 'NIT Surathkal',
+    department: 'ECE',
+    graduationYear: 2027,
+    notes: 'Expires 2027',
+    status: 'pending',
+    docFileId: 'secret-storage-id-99',
+    docUrl: 'https://private.storage/secret-99',
+    createdAt: new Date('2026-12-10T09:00:00.000Z'),
+    auditHistory: [
+      {
+        action: 'message_sent',
+        actorRole: 'admin',
+        note: 'Pending manual check with college office.',
+        timestamp: new Date('2026-12-11T09:00:00.000Z'),
+      },
+    ],
+  };
+  let activeNotif = null;
+
+  User.findById = async () => ({
+    _id: stuId,
+    role: 'student',
+    emailVerified: true,
+    phone: '+91 9876543210',
+    graduationYear: 2027,
+    studentVerificationStatus: activeReq.status,
+    collegeIdVerified: activeReq.status === 'approved',
+  });
+  VerificationRequest.find = () => makeQueryChain([activeReq]);
+  Notification.findOne = () => makeQueryChain(activeNotif);
+
+  t.after(() => {
+    User.findById = origUserFindById;
+    VerificationRequest.find = origVerFind;
+    Notification.findOne = origNotifFindOne;
+  });
+
+  const pendingStatusRes = createMockRes();
+  await verificationController.getMyStatus({ user: { id: stuId, role: 'student' } }, pendingStatusRes, (err) => {
+    throw err;
+  });
+  assert.equal(pendingStatusRes.statusCode, 200);
+  assert.equal(pendingStatusRes.body.data.status, 'pending');
+  assert.equal(
+    pendingStatusRes.body.data.latestAdminMessage.message,
+    'Pending manual check with college office.'
+  );
+  assert.equal(pendingStatusRes.body.data.latestRequest.docFileId, undefined);
+  assert.equal(pendingStatusRes.body.data.latestRequest.docUrl, undefined);
+
+  // Rejected state + Notification fallback when auditHistory has no message_sent
+  activeReq = {
+    ...activeReq,
+    status: 'rejected',
+    rejectionReason: 'Photo is blurry around roll number.',
+    auditHistory: [],
+  };
+  activeNotif = {
+    type: 'verification',
+    desc: 'Please re-upload an uncropped photo showing your roll number.',
+    createdAt: new Date('2026-12-11T15:00:00.000Z'),
+  };
+
+  const rejectedStatusRes = createMockRes();
+  await verificationController.getMyStatus({ user: { id: stuId, role: 'student' } }, rejectedStatusRes, (err) => {
+    throw err;
+  });
+  assert.equal(rejectedStatusRes.statusCode, 200);
+  assert.equal(rejectedStatusRes.body.data.status, 'rejected');
+  assert.equal(
+    rejectedStatusRes.body.data.latestAdminMessage.message,
+    'Please re-upload an uncropped photo showing your roll number.'
+  );
+  assert.equal(
+    rejectedStatusRes.body.data.latestRequest.rejectionReason,
+    'Photo is blurry around roll number.'
+  );
+  assert.equal(rejectedStatusRes.body.data.latestRequest.docFileId, undefined);
+  assert.equal(rejectedStatusRes.body.data.latestRequest.docUrl, undefined);
+
+  // 4. Student status card UI removes preview buttons and displays submitted metadata + admin message
+  const verificationPageSource = await fs.readFile(
+    new URL('../web/src/app/verification/page.jsx', import.meta.url),
+    'utf-8'
+  );
+  const statusCardStart = verificationPageSource.indexOf('data-testid="student-verification-status-card"');
+  const submissionFormStart = verificationPageSource.indexOf('{/* Submission / Resubmission Form */}');
+  assert(statusCardStart !== -1 && submissionFormStart > statusCardStart);
+  const statusCardSlice = verificationPageSource.slice(statusCardStart, submissionFormStart);
+
+  assert(!statusCardSlice.includes('Preview submitted ID'));
+  assert(!statusCardSlice.includes('Preview Front'));
+  assert(!statusCardSlice.includes('Preview Back'));
+  assert(!statusCardSlice.includes('fetchDocumentBlob'));
+  assert(!verificationPageSource.includes('handleInspectOwnDocument'));
+  assert(statusCardSlice.includes('data-testid="submitted-verification-details"'));
+  assert(statusCardSlice.includes('data-testid="verification-admin-message"'));
+  assert(statusCardSlice.includes('Message from the verification team'));
+  assert(statusCardSlice.includes('role="alert"'));
 });

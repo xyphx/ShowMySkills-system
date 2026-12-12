@@ -3,6 +3,7 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import VerificationRequest from '../models/VerificationRequest.js';
 import User from '../models/User.js';
+import Notification from '../models/Notification.js';
 import { storageService } from '../services/storageService.js';
 import { extractAndValidateStudentIdUploads } from '../services/uploadService.js';
 import {
@@ -253,9 +254,18 @@ export const verificationController = {
   getMyStatus: async (req, res, next) => {
     try {
       const userId = req.user.id;
-      const [user, requests] = await Promise.all([
+      const canQueryNotifications =
+        mongoose.connection?.readyState === 1 ||
+        Notification.findOne !== mongoose.Model.findOne;
+
+      const [user, requests, latestVerificationNotif] = await Promise.all([
         User.findById(userId),
         VerificationRequest.find({ user: userId }).sort({ createdAt: -1 }),
+        canQueryNotifications
+          ? Notification.findOne({ user: userId, type: 'verification' })
+              .sort({ createdAt: -1 })
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const latestCollegeIdRequest =
@@ -265,6 +275,26 @@ export const verificationController = {
       const eligibility = evaluateStudentEligibility(user, {
         latestRequest: latestCollegeIdRequest,
       });
+
+      const sanitizedLatest = latestCollegeIdRequest
+        ? sanitizeVerificationRequest(latestCollegeIdRequest, { viewerRole: user?.role })
+        : null;
+
+      if (sanitizedLatest && !sanitizedLatest.latestAdminMessage && latestVerificationNotif?.desc) {
+        const notifText = String(latestVerificationNotif.desc).trim();
+        const notifTime = latestVerificationNotif.createdAt
+          ? new Date(latestVerificationNotif.createdAt).getTime()
+          : 0;
+        const reqTime = latestCollegeIdRequest?.createdAt
+          ? new Date(latestCollegeIdRequest.createdAt).getTime()
+          : 0;
+        if (notifText && (!notifTime || !reqTime || notifTime >= reqTime)) {
+          sanitizedLatest.latestAdminMessage = {
+            message: notifText,
+            timestamp: latestVerificationNotif.createdAt || null,
+          };
+        }
+      }
 
       const collegeIdDisplayStatus =
         status === 'approved'
@@ -301,9 +331,8 @@ export const verificationController = {
           status,
           canResubmit,
           eligibility,
-          latestRequest: latestCollegeIdRequest
-            ? sanitizeVerificationRequest(latestCollegeIdRequest, { viewerRole: user?.role })
-            : null,
+          latestAdminMessage: sanitizedLatest?.latestAdminMessage || null,
+          latestRequest: sanitizedLatest,
           items,
           requests: requests.map((item) =>
             sanitizeVerificationRequest(item, { viewerRole: user?.role })

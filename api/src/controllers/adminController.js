@@ -513,7 +513,8 @@ export const adminController = {
         },
       ];
 
-      if (typeof message === 'string' && message.trim()) {
+      const cleanAdminMessage = typeof message === 'string' ? message.trim() : '';
+      if (cleanAdminMessage) {
         auditEntries.push({
           action: 'message_sent',
           actor: req.user.id,
@@ -521,7 +522,7 @@ export const adminController = {
           previousStatus,
           nextStatus: status,
           graduationYear: candidateGradYear,
-          note: message.trim(),
+          note: cleanAdminMessage,
           timestamp: now,
         });
       }
@@ -534,6 +535,10 @@ export const adminController = {
         holdReason: status === 'on_hold' ? String(holdReason || '').trim() : '',
         changesRequested: status === 'rejected' || status === 'on_hold' ? Boolean(changesRequested ?? (status === 'rejected')) : false,
       };
+      if (cleanAdminMessage) {
+        updateFields.latestAdminMessage = cleanAdminMessage;
+        updateFields.latestAdminMessageAt = now;
+      }
       if (candidateGradYear !== null) {
         updateFields.graduationYear = candidateGradYear;
       }
@@ -788,6 +793,10 @@ export const adminController = {
           changesRequested:
             nextStatus === 'approved' ? false : nextStatus === 'rejected' || nextStatus === 'on_hold' ? changesRequested : reqDoc.changesRequested,
         };
+        if (cleanMessage) {
+          setFields.latestAdminMessage = cleanMessage;
+          setFields.latestAdminMessageAt = now;
+        }
         if (parsedGradYear !== null) {
           setFields.graduationYear = parsedGradYear;
         }
@@ -900,6 +909,10 @@ export const adminController = {
       const updated = await VerificationRequest.findByIdAndUpdate(
         id,
         {
+          $set: {
+            latestAdminMessage: message,
+            latestAdminMessageAt: now,
+          },
           $push: {
             auditHistory: {
               action: 'message_sent',

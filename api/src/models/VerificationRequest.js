@@ -177,6 +177,14 @@ const verificationRequestSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    latestAdminMessage: {
+      type: String,
+      default: '',
+    },
+    latestAdminMessageAt: {
+      type: Date,
+      default: null,
+    },
     changesRequested: {
       type: Boolean,
       default: false,

@@ -8,9 +8,9 @@ import {
   Camera,
   CheckCircle2,
   Clock,
-  Eye,
   FileText,
   Lock,
+  MessageSquare,
   PauseCircle,
   Plus,
   RefreshCw,
@@ -24,6 +24,8 @@ import DashboardHeader from "@/components/DashboardHeader";
 import { authService, verificationService } from "@/services/apiClient";
 import {
   canStudentSubmitVerification,
+  getLatestAdminVerificationMessage,
+  getSubmittedVerificationDetails,
   getVerificationStatusMeta,
   mergeStudentIdFileSelection,
   parseValidGraduationYear,
@@ -53,8 +55,6 @@ export default function VerificationPage() {
   const [notes, setNotes] = useState("");
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [selectedPreviews, setSelectedPreviews] = useState([]);
-  const [previewDoc, setPreviewDoc] = useState(null); // { url, mimeType, label, docName }
-  const [loadingDoc, setLoadingDoc] = useState(false);
   const [replaceIndex, setReplaceIndex] = useState(null);
   const [uploadModalStep, setUploadModalStep] = useState(null);
   const fileInputRef = useRef(null);
@@ -104,12 +104,6 @@ export default function VerificationPage() {
   }, [loadVerificationState]);
 
   useEffect(() => {
-    return () => {
-      if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
-    };
-  }, [previewDoc]);
-
-  useEffect(() => {
     if (!selectedFiles.length) {
       setSelectedPreviews([]);
       return undefined;
@@ -144,24 +138,15 @@ export default function VerificationPage() {
   const isGradYearLocked = Boolean(user?.graduationYearVerified || user?.collegeIdVerified);
   const statusMeta = getVerificationStatusMeta(status);
   const selectionSummary = validateStudentIdSelection(selectedFiles);
-  const latestDocuments =
-    Array.isArray(latestRequest?.documents) && latestRequest.documents.length > 0
-      ? latestRequest.documents
-      : latestRequest?.hasDocument
-      ? [
-          {
-            index: 0,
-            side: latestRequest.docMimeType === "application/pdf" ? "combined" : "front",
-            label:
-              latestRequest.docMimeType === "application/pdf"
-                ? "Front & Back (PDF)"
-                : "Student ID",
-            docName: latestRequest.docName || "Student ID",
-            docMimeType: latestRequest.docMimeType || "",
-            hasDocument: true,
-          },
-        ]
-      : [];
+  const submittedDetails = getSubmittedVerificationDetails(latestRequest);
+  const adminMessage = getLatestAdminVerificationMessage(
+    latestRequest,
+    statusInfo?.latestAdminMessage || null
+  );
+  const holdReason =
+    typeof latestRequest?.holdReason === "string" ? latestRequest.holdReason.trim() : "";
+  const rejectionReason =
+    typeof latestRequest?.rejectionReason === "string" ? latestRequest.rejectionReason.trim() : "";
 
   const handleChooseFiles = (fileList) => {
     setError("");
@@ -252,28 +237,6 @@ export default function VerificationPage() {
     setSelectedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
-  const handleInspectOwnDocument = async (requestId, docEntry = null) => {
-    if (!requestId || loadingDoc) return;
-    setLoadingDoc(true);
-    setError("");
-    try {
-      const index = docEntry?.index ?? 0;
-      const blob = await verificationService.fetchDocumentBlob(requestId, index);
-      if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
-      const nextUrl = URL.createObjectURL(blob);
-      setPreviewDoc({
-        url: nextUrl,
-        mimeType: docEntry?.docMimeType || latestRequest?.docMimeType || blob?.type || "",
-        label: docEntry?.label || "Submitted Student ID",
-        docName: docEntry?.docName || latestRequest?.docName || "Student ID",
-      });
-    } catch (err) {
-      setError(err?.message || "Unable to load your verification document preview.");
-    } finally {
-      setLoadingDoc(false);
-    }
-  };
-
   const handleSubmitVerification = async (event) => {
     event.preventDefault();
     setError("");
@@ -322,10 +285,6 @@ export default function VerificationPage() {
 
       setSelectedFiles([]);
       setNotes("");
-      if (previewDoc?.url) {
-        URL.revokeObjectURL(previewDoc.url);
-        setPreviewDoc(null);
-      }
       setSuccessMsg("Your student ID verification request has been submitted for admin review.");
       await loadVerificationState();
       if (typeof window !== "undefined") {
@@ -447,100 +406,91 @@ export default function VerificationPage() {
                     </span>
                   </div>
 
-                  {latestRequest && (
-                    <div className="rounded-xl bg-gray-50 border border-gray-100 p-4 space-y-2 text-xs text-gray-600">
+                  {latestRequest && submittedDetails.length > 0 && (
+                    <dl
+                      data-testid="submitted-verification-details"
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-gray-50 border border-gray-100 p-4 text-xs"
+                    >
+                      {submittedDetails.map((entry) => (
+                        <div
+                          key={entry.key}
+                          className={entry.key === "notes" ? "sm:col-span-2" : ""}
+                        >
+                          <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                            {entry.label}
+                          </dt>
+                          <dd className="mt-0.5 font-semibold text-gray-900 flex flex-wrap items-center gap-2 break-words">
+                            <span>{entry.value}</span>
+                            {entry.isGradYear && isGradYearLocked && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                <Lock className="w-3 h-3" /> Admin Verified
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+
+                  {status === "rejected" && (adminMessage?.message || rejectionReason) ? (
+                    <div
+                      data-testid="verification-admin-message"
+                      role="alert"
+                      className="rounded-xl border-2 border-rose-300 bg-rose-50 p-4 text-rose-950 space-y-1.5 shadow-2xs"
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span>
-                          Submitted document{latestDocuments.length > 1 ? "s" : ""}:{" "}
-                          <strong className="text-gray-900">
-                            {latestDocuments.length > 1
-                              ? `${latestDocuments.length} files (${latestDocuments.map((d) => d.label).join(" & ")})`
-                              : latestRequest.docName || "Student ID"}
-                          </strong>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-900">
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                          <span>Message from the verification team</span>
                         </span>
-                        {latestDocuments.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {latestDocuments.map((doc) => (
-                              <button
-                                key={`${doc.side}-${doc.index}`}
-                                type="button"
-                                onClick={() => handleInspectOwnDocument(latestRequest.id, doc)}
-                                disabled={loadingDoc}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#4B9C93]/30 bg-white px-2.5 py-1 font-semibold text-[#4B9C93] hover:bg-[#E6F7F3] cursor-pointer disabled:opacity-50"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>
-                                  {loadingDoc
-                                    ? "Loading..."
-                                    : latestDocuments.length > 1
-                                    ? `Preview ${doc.label}`
-                                    : "Preview submitted ID"}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
+                        {adminMessage?.timestamp && (
+                          <span className="text-[11px] text-rose-700">
+                            {new Date(adminMessage.timestamp).toLocaleDateString()}
+                          </span>
                         )}
                       </div>
-
-                      {latestRequest.confirmedGraduationYear || user.graduationYear ? (
-                        <div className="flex items-center gap-2">
-                          <span>
-                            Graduation Year:{" "}
-                            <strong className="text-gray-900">
-                              {latestRequest.confirmedGraduationYear || user.graduationYear}
-                            </strong>
-                          </span>
-                          {isGradYearLocked && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                              <Lock className="w-3 h-3" /> Admin Verified
-                            </span>
-                          )}
-                        </div>
-                      ) : null}
-
-                      {latestRequest.holdReason && (
-                        <p className="text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2">
-                          <strong>Hold reason:</strong> {latestRequest.holdReason}
+                      {adminMessage?.message && (
+                        <p className="text-xs sm:text-sm font-medium leading-relaxed">
+                          {adminMessage.message}
                         </p>
                       )}
-                      {latestRequest.rejectionReason && (
-                        <p className="text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-                          <strong>Feedback / Changes requested:</strong> {latestRequest.rejectionReason}
+                      {rejectionReason && rejectionReason !== adminMessage?.message && (
+                        <p className="text-xs sm:text-sm leading-relaxed">
+                          <strong className="font-semibold">What to update:</strong>{" "}
+                          {rejectionReason}
                         </p>
                       )}
                     </div>
-                  )}
-
-                  {previewDoc?.url && (
-                    <div className="rounded-xl border border-gray-200 bg-slate-900 p-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-300">
-                        <span className="font-semibold">
-                          Submitted Student ID Preview — {previewDoc.label}
+                  ) : adminMessage?.message ? (
+                    <div
+                      data-testid="verification-admin-message"
+                      role="status"
+                      className="rounded-xl border border-[#4B9C93]/40 bg-[#E6F7F3] p-4 text-[#0F4C45] space-y-1.5 shadow-2xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                          <MessageSquare className="w-4 h-4 text-[#0D9488] shrink-0" />
+                          <span>Message from the verification team</span>
                         </span>
-                        <a
-                          href={previewDoc.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[#99F6E4] underline"
-                        >
-                          Open in new tab
-                        </a>
+                        {adminMessage.timestamp && (
+                          <span className="text-[11px] text-[#0F4C45]/75">
+                            {new Date(adminMessage.timestamp).toLocaleDateString()}
+                          </span>
+                        )}
                       </div>
-                      {previewDoc.mimeType === "application/pdf" ? (
-                        <iframe
-                          src={previewDoc.url}
-                          title={`Submitted student ID PDF (${previewDoc.label})`}
-                          className="w-full h-72 rounded-lg bg-white"
-                        />
-                      ) : (
-                        <img
-                          src={previewDoc.url}
-                          alt={`Submitted student ID (${previewDoc.label})`}
-                          className="max-h-72 mx-auto rounded-lg object-contain"
-                        />
-                      )}
+                      <p className="text-xs sm:text-sm font-medium leading-relaxed">
+                        {adminMessage.message}
+                      </p>
                     </div>
-                  )}
+                  ) : null}
+
+                  {status === "on_hold" &&
+                    holdReason &&
+                    holdReason !== adminMessage?.message && (
+                      <p className="text-xs text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2">
+                        <strong>Hold reason:</strong> {holdReason}
+                      </p>
+                    )}
                 </section>
 
                 {/* Submission / Resubmission Form */}
@@ -881,22 +831,29 @@ export default function VerificationPage() {
                       Verification History
                     </h3>
                     <div className="space-y-2.5">
-                      {[...latestRequest.auditHistory].reverse().map((entry, idx) => (
-                        <div
-                          key={`${entry.action}-${idx}`}
-                          className="flex items-start justify-between gap-3 rounded-xl bg-gray-50 border border-gray-100 px-3.5 py-2.5 text-xs"
-                        >
-                          <div>
-                            <p className="font-semibold text-gray-900 capitalize">
-                              {String(entry.action || "").replace(/_/g, " ")}
-                            </p>
-                            {entry.note && <p className="text-gray-600 mt-0.5">{entry.note}</p>}
+                      {[...latestRequest.auditHistory].reverse().map((entry, idx) => {
+                        const action = String(entry.action || "").toLowerCase();
+                        const isSubmission = action === "submitted" || action === "submission";
+
+                        return (
+                          <div
+                            key={`${entry.action}-${idx}`}
+                            className="flex items-start justify-between gap-3 rounded-xl bg-gray-50 border border-gray-100 px-3.5 py-2.5 text-xs"
+                          >
+                            <div>
+                              <p className="font-semibold text-gray-900 capitalize">
+                                {action.replace(/_/g, " ")}
+                              </p>
+                              {entry.note && !isSubmission && (
+                                <p className="text-gray-600 mt-0.5">{entry.note}</p>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-gray-400 whitespace-nowrap">
+                              {entry.timestamp ? new Date(entry.timestamp).toLocaleDateString() : ""}
+                            </span>
                           </div>
-                          <span className="text-[11px] text-gray-400 whitespace-nowrap">
-                            {entry.timestamp ? new Date(entry.timestamp).toLocaleDateString() : ""}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </section>
                 )}
