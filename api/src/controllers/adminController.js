@@ -43,6 +43,59 @@ const buildVerificationNotificationPayload = ({ status, message, confirmedGradua
   };
 };
 
+const notifyStudentVerificationOutcomeEmail = async ({
+  status,
+  previousStatus,
+  userRef,
+  populatedUser,
+  requestId,
+  rejectionReason = '',
+}) => {
+  if (!userRef || status === previousStatus || !['approved', 'rejected'].includes(status)) {
+    return;
+  }
+  const userId = userRef?._id ? userRef._id : userRef;
+  let recipientName = populatedUser?.name || userRef?.name || '';
+  let recipientEmail = populatedUser?.email || userRef?.email || '';
+
+  if (
+    (!recipientEmail || !recipientName) &&
+    (mongoose.connection?.readyState === 1 || User.findById !== mongoose.Model.findById)
+  ) {
+    try {
+      const studentDoc = await User.findById(userId).select('name email');
+      recipientName = recipientName || studentDoc?.name || '';
+      recipientEmail = recipientEmail || studentDoc?.email || '';
+    } catch (lookupErr) {
+      console.warn('Student lookup for verification email skipped:', lookupErr.message);
+    }
+  }
+
+  if (!recipientEmail) return;
+
+  const idempKey = `student-verification:${requestId}:${status}:${previousStatus || 'initial'}`;
+  try {
+    if (status === 'approved') {
+      await emailService.sendStudentVerificationApproved({
+        to: recipientEmail,
+        studentName: recipientName,
+        requestId,
+        idempotencyKey: idempKey,
+      });
+    } else if (status === 'rejected') {
+      await emailService.sendStudentVerificationRejected({
+        to: recipientEmail,
+        studentName: recipientName,
+        rejectionReason: rejectionReason || '',
+        requestId,
+        idempotencyKey: idempKey,
+      });
+    }
+  } catch (emailErr) {
+    console.warn('Student verification outcome email skipped:', emailErr.message);
+  }
+};
+
 export const adminController = {
   // Platform overview summary statistics
   getOverview: async (req, res, next) => {
@@ -653,36 +706,15 @@ export const adminController = {
         }
       }
 
-      if (status !== previousStatus && updatedRequest?.user) {
-        let studentDoc = null;
-        if (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById) {
-          try {
-            studentDoc = await User.findById(updatedRequest.user._id || updatedRequest.user).select('name email');
-          } catch (lookupErr) {
-            console.warn('Student lookup for verification email skipped:', lookupErr.message);
-          }
-        }
-
-        if (studentDoc?.email) {
-          const idempKey = `student-verification:${updatedRequest._id || id}:${status}:${previousStatus || 'initial'}`;
-          if (status === 'approved') {
-            await emailService.sendStudentVerificationApproved({
-              to: studentDoc.email,
-              studentName: studentDoc.name,
-              requestId: updatedRequest._id || id,
-              idempotencyKey: idempKey,
-            });
-          } else if (status === 'rejected') {
-            await emailService.sendStudentVerificationRejected({
-              to: studentDoc.email,
-              studentName: studentDoc.name,
-              rejectionReason: rejectionReason || '',
-              requestId: updatedRequest._id || id,
-              idempotencyKey: idempKey,
-            });
-          }
-        }
-      }
+      await notifyStudentVerificationOutcomeEmail({
+        status,
+        previousStatus,
+        userRef: userId,
+        populatedUser: updatedRequest?.user,
+        requestId: updatedRequest?._id || id,
+        rejectionReason:
+          cleanAdminMessage || (!req.body?.internalNote ? rejectionReason : '') || '',
+      });
 
       return res.json({
         success: true,
@@ -982,6 +1014,17 @@ export const adminController = {
                 link: '/verification',
               });
             }
+          }
+
+          if (statusChanged) {
+            await notifyStudentVerificationOutcomeEmail({
+              status: nextStatus,
+              previousStatus: reqDoc.status,
+              userRef: userId,
+              populatedUser: updatedDoc?.user || reqDoc.user,
+              requestId: reqDoc._id,
+              rejectionReason: cleanMessage || '',
+            });
           }
         }
 

@@ -44,6 +44,19 @@ const roleConfigs = {
   },
 };
 
+function maybeQueueStudentVerificationReminder(userData) {
+  if (!userData || getUserRole(userData) !== "student") return;
+  const verificationStatus = userData.studentVerificationStatus;
+  const isApprovedStudent =
+    verificationStatus === "approved" ||
+    (!verificationStatus && Boolean(userData.collegeIdVerified));
+  if (!isApprovedStudent) {
+    markLoginVerificationReminderPending(
+      typeof sessionStorage !== "undefined" ? sessionStorage : null
+    );
+  }
+}
+
 function LoginFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -107,14 +120,7 @@ function LoginFormContent() {
         setLoading(false);
         return;
       }
-      if (
-        getUserRole(res?.data) === "student" &&
-        res?.data?.studentVerificationStatus !== "approved"
-      ) {
-        markLoginVerificationReminderPending(
-          typeof sessionStorage !== "undefined" ? sessionStorage : null
-        );
-      }
+      maybeQueueStudentVerificationReminder(res?.data);
       const targetRoute = getUserDashboardPath(res?.data) || config.dashboardRoute;
       router.push(targetRoute);
     } catch (err) {
@@ -176,7 +182,9 @@ function LoginFormContent() {
         accessToken,
         role: activeRole,
       });
+      const userData = res?.data?.user || res?.data;
       const resolvedRole = res?.data?.role || res?.data?.user?.role || activeRole;
+      maybeQueueStudentVerificationReminder(userData);
       const targetRoute = getUserDashboardPath(resolvedRole) || config.dashboardRoute;
       router.push(targetRoute);
     } catch (err) {
