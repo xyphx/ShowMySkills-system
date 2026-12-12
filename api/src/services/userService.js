@@ -10,6 +10,8 @@ import { OtpVerification } from '../models/OtpVerification.js';
 import {
   validateRoleSettingsPayload,
   sanitizeUserForClient,
+  isVerifiedGraduationYearLocked,
+  isModifyingVerifiedGraduationYear,
 } from '../utils/roleSettingsPolicy.js';
 import { storageService } from './storageService.js';
 import { validateUploadedFile } from './uploadService.js';
@@ -1613,7 +1615,7 @@ export const userService = {
     }
 
     const currentProfile = await User.findById(userId).select(
-      `${AUTHENTICATED_PROFILE_FIELDS} isVerified`
+      `${AUTHENTICATED_PROFILE_FIELDS} isVerified collegeIdVerified`
     );
     if (!currentProfile) {
       const error = new Error('User not found');
@@ -1625,14 +1627,19 @@ export const userService = {
       : currentProfile;
     if (
       currentProfileData.role === 'student' &&
-      (currentProfileData.graduationYearVerified === true || currentProfileData.collegeIdVerified === true) &&
-      (safeData.graduationYear !== undefined || safeData.gradYear !== undefined)
+      isModifyingVerifiedGraduationYear(safeData, currentProfileData)
     ) {
       const error = new Error(
         'Forbidden: verified graduation year cannot be modified after administrator confirmation'
       );
       error.statusCode = 403;
       throw error;
+    }
+    if (
+      currentProfileData.role === 'student' &&
+      isVerifiedGraduationYearLocked(currentProfileData)
+    ) {
+      delete updateData.graduationYear;
     }
     if (currentProfileData.role === 'college' && currentProfileData.isVerified) {
       const savedInstitution = String(
