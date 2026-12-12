@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import VerificationRequest from '../models/VerificationRequest.js';
 import User from '../models/User.js';
 import { storageService } from '../services/storageService.js';
-import { validateUploadedFile } from '../services/uploadService.js';
+import { extractAndValidateStudentIdUploads } from '../services/uploadService.js';
 import {
   canResubmitStudentVerification,
   evaluateStudentEligibility,
@@ -34,7 +34,7 @@ const safeDownloadFileName = (rawName = 'student-id') =>
 export const verificationController = {
   // Student/company submits or resubmits verification request
   submit: async (req, res, next) => {
-    let uploadedFile = null;
+    const uploadedRecords = [];
     const userId = req.user?.id;
 
     try {
@@ -82,39 +82,84 @@ export const verificationController = {
 
       const suppliedYear = parseGraduationYear(graduationYear) ?? parseGraduationYear(user.graduationYear);
 
-      if (req.file) {
-        const validation = validateUploadedFile(req.file, 'studentIdDocument', {
-          requireExtension: true,
-        });
-        if (!validation.valid) {
-          return res.status(validation.statusCode || 400).json({
-            success: false,
-            message: validation.message,
-          });
-        }
-
-        uploadedFile = await storageService.uploadFile({
-          buffer: req.file.buffer,
-          originalName: req.file.originalname || `student-id-${Date.now()}`,
-          mimeType: req.file.mimetype,
-          userId: String(userId),
+      const uploadCheck = extractAndValidateStudentIdUploads(req);
+      if (!uploadCheck.valid) {
+        return res.status(uploadCheck.statusCode || 400).json({
+          success: false,
+          message: uploadCheck.message,
         });
       }
 
-      const retainedFileId = existingLatest?.docFileId || user.collegeIdDocumentFileId || '';
-      const docFileId = uploadedFile?.fileId || retainedFileId;
-      const docName =
-        uploadedFile?.originalName ||
-        req.body?.docName ||
-        existingLatest?.docName ||
-        'Student_ID_Card';
-      const docMimeType = uploadedFile?.mimeType || existingLatest?.docMimeType || '';
-      const docSizeBytes = uploadedFile?.sizeBytes || existingLatest?.docSizeBytes || 0;
-      const storageProvider = uploadedFile?.fileId
-        ? 'centralized'
-        : existingLatest?.storageProvider || (docFileId ? 'centralized' : '');
+      for (let idx = 0; idx < uploadCheck.items.length; idx += 1) {
+        const item = uploadCheck.items[idx];
+        const uploaded = await storageService.uploadFile({
+          buffer: item.file.buffer,
+          originalName: item.file.originalname || `student-id-${item.side}-${Date.now()}`,
+          mimeType: item.file.mimetype,
+          userId: String(userId),
+        });
+        uploadedRecords.push({
+          side: item.side,
+          label: item.label,
+          docName: uploaded?.originalName || item.file.originalname || `Student_ID_${idx + 1}`,
+          docMimeType: uploaded?.mimeType || item.file.mimetype || '',
+          docSizeBytes: Number(uploaded?.sizeBytes || item.file.size || 0),
+          docUrl: '',
+          docFileId: uploaded?.fileId || '',
+          storageProvider: uploaded?.fileId ? 'centralized' : '',
+        });
+      }
 
-      if (requestType === 'College ID Document' && !docFileId && !existingLatest?.docUrl) {
+      let storedDocuments = uploadedRecords;
+      if (storedDocuments.length === 0) {
+        if (Array.isArray(existingLatest?.documents) && existingLatest.documents.length > 0) {
+          storedDocuments = existingLatest.documents.map((doc) => ({
+            side: doc.side || 'document',
+            label: doc.label || '',
+            docName: doc.docName || 'Student_ID_Card',
+            docMimeType: doc.docMimeType || '',
+            docSizeBytes: Number(doc.docSizeBytes || 0),
+            docUrl: doc.docUrl || '',
+            docFileId: doc.docFileId || '',
+            storageProvider: doc.storageProvider || (doc.docFileId ? 'centralized' : ''),
+          }));
+        } else {
+          const retainedFileId = existingLatest?.docFileId || user.collegeIdDocumentFileId || '';
+          const retainedUrl = existingLatest?.docUrl || '';
+          if (retainedFileId || retainedUrl) {
+            const retainedMime = existingLatest?.docMimeType || '';
+            const retainedSide = retainedMime === 'application/pdf' ? 'combined' : 'front';
+            storedDocuments = [
+              {
+                side: retainedSide,
+                label: retainedSide === 'combined' ? 'Front & Back (PDF)' : 'Front',
+                docName: existingLatest?.docName || req.body?.docName || 'Student_ID_Card',
+                docMimeType: retainedMime,
+                docSizeBytes: Number(existingLatest?.docSizeBytes || 0),
+                docUrl: retainedUrl,
+                docFileId: retainedFileId,
+                storageProvider:
+                  existingLatest?.storageProvider || (retainedFileId ? 'centralized' : ''),
+              },
+            ];
+          }
+        }
+      }
+
+      const primaryDoc = storedDocuments[0] || null;
+      const docFileId = primaryDoc?.docFileId || '';
+      const docName =
+        primaryDoc?.docName || req.body?.docName || existingLatest?.docName || 'Student_ID_Card';
+      const docMimeType = primaryDoc?.docMimeType || existingLatest?.docMimeType || '';
+      const docSizeBytes = primaryDoc?.docSizeBytes || existingLatest?.docSizeBytes || 0;
+      const storageProvider = primaryDoc?.storageProvider || (docFileId ? 'centralized' : '');
+
+      if (
+        requestType === 'College ID Document' &&
+        !docFileId &&
+        !existingLatest?.docUrl &&
+        !storedDocuments.some((doc) => doc.docFileId || doc.docUrl)
+      ) {
         return res.status(400).json({
           success: false,
           message: 'Please attach a photo or PDF scan of your student ID card.',
@@ -138,6 +183,7 @@ export const verificationController = {
         docUrl: '',
         docFileId,
         storageProvider,
+        documents: storedDocuments,
         notes: nextNotes,
         status: 'pending',
         changesRequested: false,
@@ -149,7 +195,11 @@ export const verificationController = {
             previousStatus: currentStatus,
             nextStatus: 'pending',
             graduationYear: suppliedYear,
-            note: nextNotes || (isResubmission ? 'Student resubmitted verification request' : 'Student submitted verification request'),
+            note:
+              nextNotes ||
+              (isResubmission
+                ? 'Student resubmitted verification request'
+                : 'Student submitted verification request'),
             timestamp: new Date(),
           },
         ],
@@ -160,8 +210,8 @@ export const verificationController = {
           studentVerificationStatus: 'pending',
           collegeIdVerified: false,
         };
-        if (uploadedFile?.fileId) {
-          userUpdates.collegeIdDocumentFileId = uploadedFile.fileId;
+        if (uploadedRecords.length > 0 && primaryDoc?.docFileId) {
+          userUpdates.collegeIdDocumentFileId = primaryDoc.docFileId;
           userUpdates.collegeIdDocument = null;
         }
         if (institution && typeof institution === 'string' && institution.trim()) {
@@ -182,12 +232,18 @@ export const verificationController = {
         data: sanitizeVerificationRequest(request, { viewerRole: user.role }),
       });
     } catch (error) {
-      if (uploadedFile?.fileId) {
-        await storageService.compensateFailedDbUpdate({
-          fileId: uploadedFile.fileId,
-          userId: String(userId || ''),
-          context: 'verification_submit',
-        });
+      if (uploadedRecords.length > 0) {
+        await Promise.all(
+          uploadedRecords
+            .filter((record) => record.docFileId)
+            .map((record) =>
+              storageService.compensateFailedDbUpdate({
+                fileId: record.docFileId,
+                userId: String(userId || ''),
+                context: 'verification_submit',
+              })
+            )
+        );
       }
       return next(error);
     }
@@ -268,7 +324,7 @@ export const verificationController = {
       }
 
       const request = await VerificationRequest.findById(id).select(
-        'user docFileId docUrl docName docMimeType'
+        'user docFileId docUrl docName docMimeType documents'
       );
       if (!request) {
         return res.status(404).json({ success: false, message: 'Verification request not found' });
@@ -285,17 +341,66 @@ export const verificationController = {
         });
       }
 
-      if (request.docFileId) {
-        const downloaded = await storageService.downloadFile(request.docFileId);
-        const filename = safeDownloadFileName(request.docName || downloaded.fileName);
-        res.setHeader('Content-Type', request.docMimeType || downloaded.mimeType || 'application/octet-stream');
+      const rawDocs = Array.isArray(request.documents) ? request.documents : [];
+      const rawIndex = req.query?.index;
+      const requestedSide = typeof req.query?.side === 'string' ? req.query.side.trim().toLowerCase() : '';
+      let targetDoc = null;
+
+      if (rawDocs.length > 0) {
+        if (rawIndex !== undefined && rawIndex !== null && String(rawIndex).trim() !== '') {
+          const parsedIdx = Number(rawIndex);
+          if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= rawDocs.length) {
+            return res.status(404).json({
+              success: false,
+              message: 'Verification document index not found.',
+            });
+          }
+          targetDoc = rawDocs[parsedIdx];
+        } else if (requestedSide) {
+          targetDoc = rawDocs.find(
+            (entry) => String(entry?.side || '').toLowerCase() === requestedSide
+          );
+          if (!targetDoc) {
+            return res.status(404).json({
+              success: false,
+              message: `Verification document side '${requestedSide}' not found.`,
+            });
+          }
+        } else {
+          targetDoc = rawDocs[0];
+        }
+      } else {
+        if (rawIndex !== undefined && rawIndex !== null && String(rawIndex).trim() !== '') {
+          const parsedIdx = Number(rawIndex);
+          if (!Number.isInteger(parsedIdx) || parsedIdx !== 0) {
+            return res.status(404).json({
+              success: false,
+              message: 'Verification document index not found.',
+            });
+          }
+        }
+        targetDoc = {
+          docFileId: request.docFileId || '',
+          docUrl: request.docUrl || '',
+          docName: request.docName || '',
+          docMimeType: request.docMimeType || '',
+        };
+      }
+
+      if (targetDoc?.docFileId) {
+        const downloaded = await storageService.downloadFile(targetDoc.docFileId);
+        const filename = safeDownloadFileName(targetDoc.docName || downloaded.fileName);
+        res.setHeader(
+          'Content-Type',
+          targetDoc.docMimeType || downloaded.mimeType || 'application/octet-stream'
+        );
         res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
         res.setHeader('Cache-Control', 'private, no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         return res.status(200).send(downloaded.buffer);
       }
 
-      const legacyPath = resolveLegacyDocumentPath(request.docUrl);
+      const legacyPath = resolveLegacyDocumentPath(targetDoc?.docUrl);
       if (legacyPath) {
         const buffer = await fs.readFile(legacyPath);
         const ext = path.extname(legacyPath).toLowerCase();
@@ -307,8 +412,8 @@ export const verificationController = {
             : ext === '.webp'
             ? 'image/webp'
             : 'image/jpeg';
-        const filename = safeDownloadFileName(request.docName || path.basename(legacyPath));
-        res.setHeader('Content-Type', request.docMimeType || fallbackMime);
+        const filename = safeDownloadFileName(targetDoc.docName || path.basename(legacyPath));
+        res.setHeader('Content-Type', targetDoc.docMimeType || fallbackMime);
         res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
         res.setHeader('Cache-Control', 'private, no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -324,7 +429,7 @@ export const verificationController = {
     }
   },
 
-  // Retention-only permanent cleanup by admin; removes ID storage file only if unreferenced elsewhere
+  // Retention-only permanent cleanup by admin; removes ID storage files only if unreferenced elsewhere
   permanentDelete: async (req, res, next) => {
     try {
       if (String(req.user?.role || '').toLowerCase() !== 'admin') {
@@ -351,36 +456,53 @@ export const verificationController = {
         });
       }
 
-      const fileId = request.docFileId;
+      const fileIds = Array.from(
+        new Set(
+          [
+            request.docFileId,
+            ...(Array.isArray(request.documents)
+              ? request.documents.map((doc) => doc?.docFileId)
+              : []),
+          ].filter(Boolean)
+        )
+      );
       const ownerId = request.user ? String(request.user) : '';
       await VerificationRequest.deleteOne({ _id: request._id });
 
-      let fileDeleted = false;
-      if (fileId && storageService.isConfigured()) {
-        const [otherRequestRef, userRef] = await Promise.all([
-          VerificationRequest.exists({ docFileId: fileId }),
-          ownerId ? User.exists({ _id: ownerId, collegeIdDocumentFileId: fileId }) : null,
-        ]);
+      const deletedFileIds = [];
+      if (fileIds.length > 0 && storageService.isConfigured()) {
+        for (const fileId of fileIds) {
+          const [otherRequestRef, userRef] = await Promise.all([
+            VerificationRequest.exists({
+              $or: [{ docFileId: fileId }, { 'documents.docFileId': fileId }],
+            }),
+            ownerId ? User.exists({ _id: ownerId, collegeIdDocumentFileId: fileId }) : null,
+          ]);
 
-        if (!otherRequestRef) {
-          if (userRef) {
-            await User.findByIdAndUpdate(ownerId, {
-              $set: { collegeIdDocumentFileId: null, collegeIdDocument: null },
+          if (!otherRequestRef) {
+            if (userRef) {
+              await User.findByIdAndUpdate(ownerId, {
+                $set: { collegeIdDocumentFileId: null, collegeIdDocument: null },
+              });
+            }
+            await storageService.deleteSupersededFile({
+              fileId,
+              userId: ownerId || String(req.user.id),
+              context: 'verification_retention_delete',
             });
+            deletedFileIds.push(fileId);
           }
-          await storageService.deleteSupersededFile({
-            fileId,
-            userId: ownerId || String(req.user.id),
-            context: 'verification_retention_delete',
-          });
-          fileDeleted = true;
         }
       }
 
       return res.json({
         success: true,
         message: 'Verification record deleted under retention policy.',
-        data: { deletedId: id, fileDeleted },
+        data: {
+          deletedId: id,
+          fileDeleted: deletedFileIds.length > 0,
+          deletedFileIds,
+        },
       });
     } catch (error) {
       return next(error);

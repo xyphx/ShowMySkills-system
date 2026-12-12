@@ -2,7 +2,10 @@ import { Router } from 'express';
 import { verificationController } from '../controllers/verificationController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
 import { submissionRateLimiter } from '../middleware/security.js';
-import { handleSingleUpload, uploadStudentIdDocument } from '../services/uploadService.js';
+import {
+  handleStudentIdMultiUpload,
+  uploadStudentIdDocuments,
+} from '../services/uploadService.js';
 
 const router = Router();
 
@@ -10,7 +13,7 @@ router.use(authMiddleware);
 
 const optionalStudentIdUpload = (req, res, next) => {
   if (req.is('multipart/form-data')) {
-    return handleSingleUpload(uploadStudentIdDocument, 'file')(req, res, next);
+    return handleStudentIdMultiUpload(uploadStudentIdDocuments)(req, res, next);
   }
   return next();
 };

@@ -1,6 +1,6 @@
 export const VERIFICATION_REMINDER_PATH = "/verification";
 export const VERIFICATION_REMINDER_DESCRIPTION =
-  "Upload clear photos of the front and back of your student ID. You can submit both sides in one PDF or as two separate images (JPG, PNG, or WebP).";
+  "Upload a clear photo of the front of your student ID. Add the back as a second image if needed, or upload one PDF showing both sides.";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",

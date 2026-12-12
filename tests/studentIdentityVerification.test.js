@@ -14,7 +14,10 @@ import { internshipDetails } from '../api/src/controllers/internshipController.j
 import { updateInternshipAction } from '../api/src/controllers/internshipActionController.js';
 import { applicationController } from '../api/src/controllers/applicationController.js';
 import { storageService } from '../api/src/services/storageService.js';
-import { validateUploadedFile } from '../api/src/services/uploadService.js';
+import {
+  extractAndValidateStudentIdUploads,
+  validateUploadedFile,
+} from '../api/src/services/uploadService.js';
 import { sanitizeUserForClient, validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
 import { sanitizeVerificationRequest } from '../api/src/utils/verificationSerializer.js';
 import {
@@ -30,8 +33,10 @@ import {
   consumeLoginVerificationReminder,
   isDraftDecisionValid,
   markLoginVerificationReminderPending,
+  mergeStudentIdFileSelection,
   sortVerificationRequestsFifo,
   validateStudentIdFile,
+  validateStudentIdSelection,
 } from '../web/src/features/verification/verificationUtils.mjs';
 import {
   VERIFICATION_REMINDER_DESCRIPTION,
@@ -911,10 +916,10 @@ test('Student verification reminder modal: centered blurred dialog, navigation, 
 });
 
 test('Verification reminder wording & discovery card detail-click stays on discovery page for unverified/pending students', async () => {
-  // 1. Wording consistently mentions both sides in one PDF or two separate images (JPG, PNG, or WebP)
-  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /front and back of your student ID/i);
-  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /one PDF/i);
-  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /two separate images \(JPG, PNG, or WebP\)/i);
+  // 1. Wording consistently mentions front image + optional back image or one PDF showing both sides
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /front of your student ID/i);
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /back as a second image/i);
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /one PDF showing both sides/i);
 
   // 2. Unverified and pending students attempting to open internship details are blocked on discovery
   const unverifiedElig = deriveStudentEligibilityFromUser({
@@ -983,4 +988,271 @@ test('Verification reminder wording & discovery card detail-click stays on disco
   assert(discoverySource.includes('<StudentVerificationReminderModal'));
   assert(discoverySource.includes('VERIFICATION_REMINDER_DESCRIPTION'));
   assert(discoverySource.includes('onClose={() => setStudentAccessBanner(null)}'));
+});
+
+test('Multi-document verification: accepted combinations, invalid PDF+image mix, count/size limits, per-side retrieval, cleanup & UI/admin controls', async (t) => {
+  const jpg1 = { name: 'front.jpg', type: 'image/jpeg', size: 1024 };
+  const png2 = { name: 'back.png', type: 'image/png', size: 2048 };
+  const webp3 = { name: 'extra.webp', type: 'image/webp', size: 1024 };
+  const pdf1 = { name: 'both_sides.pdf', type: 'application/pdf', size: 3072 };
+  const pdf2 = { name: 'second.pdf', type: 'application/pdf', size: 2048 };
+  const bigImg = { name: 'huge.jpg', type: 'image/jpeg', size: 6 * 1024 * 1024 };
+
+  // 1. UI multi-file validation & camera front/back flow
+  const pdfCheck = validateStudentIdSelection([pdf1]);
+  assert.equal(pdfCheck.valid, true);
+  assert.equal(pdfCheck.mode, 'pdf');
+  assert.equal(pdfCheck.items[0].side, 'combined');
+
+  const singleImgCheck = validateStudentIdSelection([jpg1]);
+  assert.equal(singleImgCheck.valid, true);
+  assert.equal(singleImgCheck.mode, 'images');
+  assert.equal(singleImgCheck.items[0].side, 'front');
+
+  const twoImgsCheck = validateStudentIdSelection([jpg1, png2]);
+  assert.equal(twoImgsCheck.valid, true);
+  assert.equal(twoImgsCheck.items.map((i) => i.side).join(','), 'front,back');
+
+  assert.equal(validateStudentIdSelection([pdf1, jpg1]).valid, false);
+  assert.equal(validateStudentIdSelection([pdf1, pdf2]).valid, false);
+  assert.equal(validateStudentIdSelection([jpg1, png2, webp3]).valid, false);
+  assert.equal(validateStudentIdSelection([bigImg]).valid, false);
+
+  const camFront = mergeStudentIdFileSelection([], [jpg1], { targetIndex: 0, imagesOnly: true });
+  assert.equal(camFront.valid, true);
+  assert.equal(camFront.files.length, 1);
+  const camWithBack = mergeStudentIdFileSelection(camFront.files, [png2], { targetIndex: 1, imagesOnly: true });
+  assert.equal(camWithBack.valid, true);
+  assert.equal(camWithBack.files.length, 2);
+  const camPdfRejected = mergeStudentIdFileSelection(camFront.files, [pdf1], { targetIndex: 1, imagesOnly: true });
+  assert.equal(camPdfRejected.valid, false);
+
+  // 2. Backend upload normalization & rejection rules
+  const apiJpg = { originalname: 'front.jpg', mimetype: 'image/jpeg', size: 10, buffer: Buffer.from('jpg') };
+  const apiPng = { originalname: 'back.png', mimetype: 'image/png', size: 10, buffer: Buffer.from('png') };
+  const apiPdf = { originalname: 'id.pdf', mimetype: 'application/pdf', size: 10, buffer: Buffer.from('pdf') };
+
+  const okApiTwo = extractAndValidateStudentIdUploads({ files: { files: [apiJpg, apiPng] } });
+  assert.equal(okApiTwo.valid, true);
+  assert.deepEqual(okApiTwo.items.map((i) => i.side), ['front', 'back']);
+
+  const okApiLegacySingle = extractAndValidateStudentIdUploads({ file: apiPdf });
+  assert.equal(okApiLegacySingle.valid, true);
+  assert.equal(okApiLegacySingle.items[0].side, 'combined');
+
+  const badMixed = extractAndValidateStudentIdUploads({ files: { files: [apiPdf, apiJpg] } });
+  assert.equal(badMixed.valid, false);
+  assert.equal(badMixed.statusCode, 400);
+
+  const badCount = extractAndValidateStudentIdUploads({ files: { files: [apiJpg, apiPng, apiJpg] } });
+  assert.equal(badCount.valid, false);
+  assert.equal(badCount.statusCode, 400);
+
+  // 3. End-to-end controller submit + per-side private retrieval + shared-ref safe cleanup
+  const studentId = new mongoose.Types.ObjectId().toString();
+  const otherId = new mongoose.Types.ObjectId().toString();
+  const adminId = new mongoose.Types.ObjectId().toString();
+  const reqId = new mongoose.Types.ObjectId().toString();
+
+  const origUserFindById = User.findById;
+  const origUserUpdate = User.findByIdAndUpdate;
+  const origUserExists = User.exists;
+  const origVerFindOne = VerificationRequest.findOne;
+  const origVerCreate = VerificationRequest.create;
+  const origVerFindById = VerificationRequest.findById;
+  const origVerExists = VerificationRequest.exists;
+  const origVerDeleteOne = VerificationRequest.deleteOne;
+  const origUpload = storageService.uploadFile;
+  const origDownload = storageService.downloadFile;
+  const origCompensate = storageService.compensateFailedDbUpdate;
+  const origDeleteSuperseded = storageService.deleteSupersededFile;
+  const origIsConfigured = storageService.isConfigured;
+
+  let storedRequest = null;
+  let uploadSeq = 0;
+  const compensatedIds = [];
+  const deletedStorageIds = [];
+
+  User.findById = async (id) =>
+    String(id) === studentId
+      ? { _id: studentId, role: 'student', college: 'IIT', branch: 'CSE', graduationYear: 2027, studentVerificationStatus: 'not_submitted' }
+      : null;
+  User.findByIdAndUpdate = async () => ({ _id: studentId });
+  User.exists = async () => false;
+  VerificationRequest.findOne = () => makeQueryChain(null);
+  VerificationRequest.create = async (payload) => {
+    storedRequest = { _id: reqId, ...payload };
+    return storedRequest;
+  };
+  VerificationRequest.findById = () => makeQueryChain(storedRequest);
+  storageService.uploadFile = async ({ originalName, mimeType }) => {
+    uploadSeq += 1;
+    return {
+      fileId: `file-multi-${uploadSeq}`,
+      url: `https://private.storage/file-multi-${uploadSeq}`,
+      originalName,
+      mimeType,
+      sizeBytes: 128,
+    };
+  };
+  storageService.downloadFile = async (fileId) => ({
+    buffer: Buffer.from(`BUF:${fileId}`),
+    mimeType: fileId.endsWith('2') ? 'image/png' : 'image/jpeg',
+    fileName: `${fileId}.img`,
+  });
+  storageService.isConfigured = () => true;
+  storageService.compensateFailedDbUpdate = async ({ fileId }) => {
+    compensatedIds.push(fileId);
+    return { deleted: true };
+  };
+  storageService.deleteSupersededFile = async ({ fileId }) => {
+    deletedStorageIds.push(fileId);
+    return { deleted: true };
+  };
+  VerificationRequest.deleteOne = async () => ({ deletedCount: 1 });
+
+  t.after(() => {
+    User.findById = origUserFindById;
+    User.findByIdAndUpdate = origUserUpdate;
+    User.exists = origUserExists;
+    VerificationRequest.findOne = origVerFindOne;
+    VerificationRequest.create = origVerCreate;
+    VerificationRequest.findById = origVerFindById;
+    VerificationRequest.exists = origVerExists;
+    VerificationRequest.deleteOne = origVerDeleteOne;
+    storageService.uploadFile = origUpload;
+    storageService.downloadFile = origDownload;
+    storageService.compensateFailedDbUpdate = origCompensate;
+    storageService.deleteSupersededFile = origDeleteSuperseded;
+    storageService.isConfigured = origIsConfigured;
+  });
+
+  // Submit 2 images cleanly
+  const submitRes = createMockRes();
+  await verificationController.submit(
+    {
+      user: { id: studentId, role: 'student' },
+      body: { institution: 'IIT', notes: 'Front and back attached' },
+      files: { files: [apiJpg, apiPng] },
+    },
+    submitRes,
+    (err) => { throw err; }
+  );
+  assert.equal(submitRes.statusCode, 201);
+  assert.equal(submitRes.body.data.documents.length, 2);
+  assert.equal(submitRes.body.data.documents[0].side, 'front');
+  assert.equal(submitRes.body.data.documents[1].side, 'back');
+  assert.equal(submitRes.body.data.documents[0].endpoint, `/api/verifications/${reqId}/document?index=0`);
+  assert.equal(submitRes.body.data.documents[1].endpoint, `/api/verifications/${reqId}/document?index=1`);
+  assert.equal(submitRes.body.data.docFileId, undefined);
+  assert.equal(submitRes.body.data.docUrl, undefined);
+
+  // Per-side private retrieval (owner & admin succeed, other student denied)
+  const frontRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: reqId }, query: { index: '0' }, user: { id: studentId, role: 'student' } },
+    frontRes,
+    (err) => { throw err; }
+  );
+  assert.equal(frontRes.statusCode, 200);
+  assert.equal(frontRes.body.toString(), 'BUF:file-multi-1');
+
+  const backRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: reqId }, query: { index: '1' }, user: { id: adminId, role: 'admin' } },
+    backRes,
+    (err) => { throw err; }
+  );
+  assert.equal(backRes.statusCode, 200);
+  assert.equal(backRes.body.toString(), 'BUF:file-multi-2');
+
+  const outOfRangeRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: reqId }, query: { index: '2' }, user: { id: adminId, role: 'admin' } },
+    outOfRangeRes,
+    (err) => { throw err; }
+  );
+  assert.equal(outOfRangeRes.statusCode, 404);
+
+  const outsiderRes = createMockRes();
+  await verificationController.getDocument(
+    { params: { id: reqId }, query: { index: '1' }, user: { id: otherId, role: 'student' } },
+    outsiderRes,
+    (err) => { throw err; }
+  );
+  assert.equal(outsiderRes.statusCode, 403);
+
+  // Backward compatibility: single legacy doc without documents[] array still serializes cleanly
+  const legacySanitized = sanitizeVerificationRequest(
+    {
+      _id: reqId,
+      user: studentId,
+      role: 'student',
+      type: 'College ID Document',
+      docName: 'legacy.pdf',
+      docMimeType: 'application/pdf',
+      docFileId: 'legacy-file-1',
+      status: 'pending',
+    },
+    { viewerRole: 'admin' }
+  );
+  assert.equal(legacySanitized.documents.length, 1);
+  assert.equal(legacySanitized.documents[0].side, 'combined');
+  assert.equal(legacySanitized.documents[0].docFileId, undefined);
+
+  // Retention delete deletes unreferenced files and preserves shared files referenced by another request
+  storedRequest.status = 'rejected';
+  VerificationRequest.exists = async (query) => {
+    const fileId = query?.$or?.[0]?.docFileId;
+    return fileId === 'file-multi-2'; // simulate back file still referenced by another request
+  };
+  const delRes = createMockRes();
+  await verificationController.permanentDelete(
+    { params: { id: reqId }, user: { id: adminId, role: 'admin' } },
+    delRes,
+    (err) => { throw err; }
+  );
+  assert.equal(delRes.statusCode, 200);
+  assert.deepEqual(deletedStorageIds, ['file-multi-1']);
+
+  // DB failure compensates ALL uploaded files cleanly
+  VerificationRequest.create = async () => {
+    throw new Error('Simulated DB failure');
+  };
+  await assert.rejects(
+    () =>
+      verificationController.submit(
+        {
+          user: { id: studentId, role: 'student' },
+          body: { institution: 'IIT' },
+          files: { files: [apiJpg, apiPng] },
+        },
+        createMockRes(),
+        (err) => { throw err; }
+      ),
+    /Simulated DB failure/
+  );
+  assert.equal(compensatedIds.length, 2);
+
+  // 4. Student Verification Centre & Admin Review UI contracts
+  const verificationPageSource = await fs.readFile(
+    new URL('../web/src/app/verification/page.jsx', import.meta.url),
+    'utf-8'
+  );
+  const adminPageSource = await fs.readFile(
+    new URL('../web/src/app/admin/verifications/page.jsx', import.meta.url),
+    'utf-8'
+  );
+
+  assert(verificationPageSource.includes('Additional Note (Optional)'));
+  assert(verificationPageSource.includes('Optional note for the verification team.'));
+  assert(!verificationPageSource.includes('Notes for Reviewer'));
+  assert(verificationPageSource.includes('Choose files'));
+  assert(verificationPageSource.includes('Open camera'));
+  assert(verificationPageSource.includes('Add back of ID (Optional)'));
+  assert(verificationPageSource.includes('mergeStudentIdFileSelection'));
+  assert(verificationPageSource.includes('validateStudentIdSelection'));
+
+  assert(adminPageSource.includes('admin-doc-tab-${doc.side}-${idx}'));
+  assert(adminPageSource.includes('fetchDocumentBlob(selectedVer.id, docIdx)'));
 });

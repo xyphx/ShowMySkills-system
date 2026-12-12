@@ -373,6 +373,7 @@ export const adminController = {
               item.institution,
               item.department,
               item.docName,
+              ...(Array.isArray(item.documents) ? item.documents.map((d) => d?.docName) : []),
               item.user?.name,
               item.user?.email,
               item.user?.college,

@@ -5,13 +5,17 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Clock,
   Eye,
   FileText,
   Lock,
   PauseCircle,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -21,8 +25,9 @@ import { authService, verificationService } from "@/services/apiClient";
 import {
   canStudentSubmitVerification,
   getVerificationStatusMeta,
+  mergeStudentIdFileSelection,
   parseValidGraduationYear,
-  validateStudentIdFile,
+  validateStudentIdSelection,
 } from "@/features/verification/verificationUtils.mjs";
 
 const STATUS_BADGE_STYLES = {
@@ -46,10 +51,15 @@ export default function VerificationPage() {
   const [department, setDepartment] = useState("");
   const [graduationYear, setGraduationYear] = useState("");
   const [notes, setNotes] = useState("");
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [previewObjectUrl, setPreviewObjectUrl] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [selectedPreviews, setSelectedPreviews] = useState([]);
+  const [previewDoc, setPreviewDoc] = useState(null); // { url, mimeType, label, docName }
   const [loadingDoc, setLoadingDoc] = useState(false);
+  const [replaceIndex, setReplaceIndex] = useState(null);
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const backImageInputRef = useRef(null);
+  const replaceInputRef = useRef(null);
 
   const loadVerificationState = useCallback(async () => {
     const [currentUser, verStatusRes] = await Promise.all([
@@ -95,9 +105,33 @@ export default function VerificationPage() {
 
   useEffect(() => {
     return () => {
-      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
     };
-  }, [previewObjectUrl]);
+  }, [previewDoc]);
+
+  useEffect(() => {
+    if (!selectedFiles.length) {
+      setSelectedPreviews([]);
+      return undefined;
+    }
+
+    const validated = validateStudentIdSelection(selectedFiles);
+    const createdUrls = [];
+    const nextPreviews = validated.items.map((item) => {
+      const url = URL.createObjectURL(item.file);
+      createdUrls.push(url);
+      return {
+        ...item,
+        url,
+        isPdf: item.side === "combined" || item.file.type === "application/pdf",
+      };
+    });
+    setSelectedPreviews(nextPreviews);
+
+    return () => {
+      createdUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [selectedFiles]);
 
   const status =
     statusInfo?.status ||
@@ -109,31 +143,109 @@ export default function VerificationPage() {
     statusInfo?.canResubmit ?? canStudentSubmitVerification(status, latestRequest);
   const isGradYearLocked = Boolean(user?.graduationYearVerified || user?.collegeIdVerified);
   const statusMeta = getVerificationStatusMeta(status);
+  const selectionSummary = validateStudentIdSelection(selectedFiles);
+  const latestDocuments =
+    Array.isArray(latestRequest?.documents) && latestRequest.documents.length > 0
+      ? latestRequest.documents
+      : latestRequest?.hasDocument
+      ? [
+          {
+            index: 0,
+            side: latestRequest.docMimeType === "application/pdf" ? "combined" : "front",
+            label:
+              latestRequest.docMimeType === "application/pdf"
+                ? "Front & Back (PDF)"
+                : "Student ID",
+            docName: latestRequest.docName || "Student ID",
+            docMimeType: latestRequest.docMimeType || "",
+            hasDocument: true,
+          },
+        ]
+      : [];
 
-  const handleFileSelected = (file) => {
+  const handleChooseFiles = (fileList) => {
     setError("");
-    if (!file) {
-      setSelectedFile(null);
+    const incoming = Array.from(fileList || []).filter(Boolean);
+    if (incoming.length === 0) return;
+
+    const merged = mergeStudentIdFileSelection(selectedFiles, incoming, {
+      replaceAll: true,
+    });
+    if (!merged.valid) {
+      setError(merged.error);
       return;
     }
-    const validation = validateStudentIdFile(file);
-    if (!validation.valid) {
-      setError(validation.error);
-      setSelectedFile(null);
-      return;
-    }
-    setSelectedFile(file);
+    setSelectedFiles(merged.files);
   };
 
-  const handleInspectOwnDocument = async (requestId) => {
+  const handleCameraCapture = (file) => {
+    setError("");
+    if (!file) return;
+
+    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
+      targetIndex: selectedFiles.length === 0 ? 0 : null,
+      replaceAll: selectionSummary.mode === "pdf",
+      imagesOnly: true,
+    });
+    if (!merged.valid) {
+      setError(merged.error);
+      return;
+    }
+    setSelectedFiles(merged.files);
+  };
+
+  const handleAddBackImage = (file) => {
+    setError("");
+    if (!file) return;
+
+    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
+      targetIndex: 1,
+      imagesOnly: true,
+    });
+    if (!merged.valid) {
+      setError(merged.error);
+      return;
+    }
+    setSelectedFiles(merged.files);
+  };
+
+  const handleReplaceSlot = (file) => {
+    setError("");
+    const idx = replaceIndex;
+    setReplaceIndex(null);
+    if (!file || idx === null) return;
+
+    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
+      targetIndex: idx,
+      imagesOnly: selectedFiles.length > 1,
+    });
+    if (!merged.valid) {
+      setError(merged.error);
+      return;
+    }
+    setSelectedFiles(merged.files);
+  };
+
+  const handleRemoveSelectedFile = (indexToRemove) => {
+    setError("");
+    setSelectedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+  };
+
+  const handleInspectOwnDocument = async (requestId, docEntry = null) => {
     if (!requestId || loadingDoc) return;
     setLoadingDoc(true);
     setError("");
     try {
-      const blob = await verificationService.fetchDocumentBlob(requestId);
-      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      const index = docEntry?.index ?? 0;
+      const blob = await verificationService.fetchDocumentBlob(requestId, index);
+      if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
       const nextUrl = URL.createObjectURL(blob);
-      setPreviewObjectUrl(nextUrl);
+      setPreviewDoc({
+        url: nextUrl,
+        mimeType: docEntry?.docMimeType || latestRequest?.docMimeType || blob?.type || "",
+        label: docEntry?.label || "Submitted Student ID",
+        docName: docEntry?.docName || latestRequest?.docName || "Student ID",
+      });
     } catch (err) {
       setError(err?.message || "Unable to load your verification document preview.");
     } finally {
@@ -151,14 +263,14 @@ export default function VerificationPage() {
       return;
     }
 
-    if (selectedFile) {
-      const check = validateStudentIdFile(selectedFile);
+    if (selectedFiles.length > 0) {
+      const check = validateStudentIdSelection(selectedFiles);
       if (!check.valid) {
         setError(check.error);
         return;
       }
     } else if (!latestRequest?.hasDocument && !user?.hasCollegeIdDocument) {
-      setError("Please attach a photo or PDF scan of your student ID card.");
+      setError("Upload 1 photo of your student ID (plus optional back) or 1 PDF containing both sides.");
       return;
     }
 
@@ -178,20 +290,20 @@ export default function VerificationPage() {
         formData.append("graduationYear", String(parsedYear));
       }
       formData.append("notes", notes.trim());
-      if (selectedFile) {
-        formData.append("file", selectedFile);
-      }
+      selectedFiles.forEach((file) => {
+        formData.append("files", file);
+      });
 
       const response = await verificationService.submit(formData);
       if (!response?.success) {
         throw new Error(response?.message || "Verification submission failed.");
       }
 
-      setSelectedFile(null);
+      setSelectedFiles([]);
       setNotes("");
-      if (previewObjectUrl) {
-        URL.revokeObjectURL(previewObjectUrl);
-        setPreviewObjectUrl("");
+      if (previewDoc?.url) {
+        URL.revokeObjectURL(previewDoc.url);
+        setPreviewDoc(null);
       }
       setSuccessMsg("Your student ID verification request has been submitted for admin review.");
       await loadVerificationState();
@@ -318,19 +430,34 @@ export default function VerificationPage() {
                     <div className="rounded-xl bg-gray-50 border border-gray-100 p-4 space-y-2 text-xs text-gray-600">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          Submitted document:{" "}
-                          <strong className="text-gray-900">{latestRequest.docName || "Student ID"}</strong>
+                          Submitted document{latestDocuments.length > 1 ? "s" : ""}:{" "}
+                          <strong className="text-gray-900">
+                            {latestDocuments.length > 1
+                              ? `${latestDocuments.length} files (${latestDocuments.map((d) => d.label).join(" & ")})`
+                              : latestRequest.docName || "Student ID"}
+                          </strong>
                         </span>
-                        {latestRequest.hasDocument && (
-                          <button
-                            type="button"
-                            onClick={() => handleInspectOwnDocument(latestRequest.id)}
-                            disabled={loadingDoc}
-                            className="inline-flex items-center gap-1.5 font-semibold text-[#4B9C93] hover:underline cursor-pointer disabled:opacity-50"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>{loadingDoc ? "Loading..." : "Preview submitted ID"}</span>
-                          </button>
+                        {latestDocuments.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {latestDocuments.map((doc) => (
+                              <button
+                                key={`${doc.side}-${doc.index}`}
+                                type="button"
+                                onClick={() => handleInspectOwnDocument(latestRequest.id, doc)}
+                                disabled={loadingDoc}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#4B9C93]/30 bg-white px-2.5 py-1 font-semibold text-[#4B9C93] hover:bg-[#E6F7F3] cursor-pointer disabled:opacity-50"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>
+                                  {loadingDoc
+                                    ? "Loading..."
+                                    : latestDocuments.length > 1
+                                    ? `Preview ${doc.label}`
+                                    : "Preview submitted ID"}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
                         )}
                       </div>
 
@@ -363,12 +490,14 @@ export default function VerificationPage() {
                     </div>
                   )}
 
-                  {previewObjectUrl && (
+                  {previewDoc?.url && (
                     <div className="rounded-xl border border-gray-200 bg-slate-900 p-3 space-y-2">
                       <div className="flex items-center justify-between text-xs text-slate-300">
-                        <span className="font-semibold">Submitted Student ID Preview</span>
+                        <span className="font-semibold">
+                          Submitted Student ID Preview — {previewDoc.label}
+                        </span>
                         <a
-                          href={previewObjectUrl}
+                          href={previewDoc.url}
                           target="_blank"
                           rel="noreferrer"
                           className="text-[#99F6E4] underline"
@@ -376,16 +505,16 @@ export default function VerificationPage() {
                           Open in new tab
                         </a>
                       </div>
-                      {latestRequest?.docMimeType === "application/pdf" ? (
+                      {previewDoc.mimeType === "application/pdf" ? (
                         <iframe
-                          src={previewObjectUrl}
-                          title="Submitted student ID PDF"
+                          src={previewDoc.url}
+                          title={`Submitted student ID PDF (${previewDoc.label})`}
                           className="w-full h-72 rounded-lg bg-white"
                         />
                       ) : (
                         <img
-                          src={previewObjectUrl}
-                          alt="Submitted student ID card"
+                          src={previewDoc.url}
+                          alt={`Submitted student ID (${previewDoc.label})`}
                           className="max-h-72 mx-auto rounded-lg object-contain"
                         />
                       )}
@@ -400,7 +529,7 @@ export default function VerificationPage() {
                       {latestRequest ? "Resubmit Student ID Verification" : "Submit Student ID Card"}
                     </h3>
                     <p className="text-xs text-gray-500 mt-1 mb-5">
-                      Upload a clear photo (JPEG, PNG, WebP) or PDF scan of your official college ID card (max 5 MB). ID documents remain strictly private to you and administrators.
+                      Upload a clear photo of the front of your student ID. Add the back as a second image if needed, or upload one PDF showing both sides (JPG, PNG, WebP, or PDF up to 5 MB each). ID documents remain strictly private to you and administrators.
                     </p>
 
                     <form onSubmit={handleSubmitVerification} className="space-y-4">
@@ -461,7 +590,7 @@ export default function VerificationPage() {
 
                         <div>
                           <label htmlFor="verify-notes" className="block text-xs font-semibold text-gray-700 mb-1.5">
-                            Notes for Reviewer (Optional)
+                            Additional Note (Optional)
                           </label>
                           <input
                             id="verify-notes"
@@ -472,43 +601,174 @@ export default function VerificationPage() {
                             className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-gray-900 focus:border-[#4B9C93] focus:outline-none"
                             placeholder="e.g. Valid through May 2027"
                           />
+                          <p className="mt-1 text-[11px] text-gray-500">
+                            Optional note for the verification team.
+                          </p>
                         </div>
                       </div>
 
-                      <div>
-                        <label htmlFor="student-id-upload-input" className="block text-xs font-semibold text-gray-700 mb-1.5">
-                          Student ID Card (JPEG, PNG, WebP, or PDF, up to 5 MB)
+                      <div className="space-y-3">
+                        <label htmlFor="student-id-upload-input" className="block text-xs font-semibold text-gray-700">
+                          Student ID Card — 1 PDF (both sides) or up to 2 images (JPG, PNG, WebP), max 5 MB each
                         </label>
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-2xl border-2 border-dashed border-gray-200 bg-gray-50/70 p-4">
-                          <input
-                            ref={fileInputRef}
-                            id="student-id-upload-input"
-                            data-testid="student-id-upload-input"
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,application/pdf"
-                            onChange={(e) => handleFileSelected(e.target.files?.[0] || null)}
-                            className="sr-only"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            className="inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0 shadow-2xs"
-                          >
-                            <Upload className="w-4 h-4 text-[#4B9C93]" />
-                            <span>{selectedFile ? "Replace ID file" : "Choose ID card file"}</span>
-                          </button>
-                          <div className="min-w-0 flex-1 text-xs text-gray-600 truncate">
-                            {selectedFile ? (
-                              <span className="font-semibold text-emerald-700 inline-flex items-center gap-1.5">
-                                <FileText className="w-3.5 h-3.5 shrink-0" />
-                                {selectedFile.name}
-                              </span>
-                            ) : latestRequest?.hasDocument ? (
-                              "Leave blank to keep existing uploaded document, or attach a new file."
-                            ) : (
-                              "No file selected yet."
+
+                        <input
+                          ref={fileInputRef}
+                          id="student-id-upload-input"
+                          data-testid="student-id-upload-input"
+                          type="file"
+                          multiple
+                          accept="image/jpeg,image/png,image/webp,application/pdf"
+                          onChange={(e) => {
+                            handleChooseFiles(e.target.files);
+                            e.target.value = "";
+                          }}
+                          className="sr-only"
+                        />
+                        <input
+                          ref={cameraInputRef}
+                          id="student-id-camera-input"
+                          data-testid="student-id-camera-input"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          capture="environment"
+                          onChange={(e) => {
+                            handleCameraCapture(e.target.files?.[0] || null);
+                            e.target.value = "";
+                          }}
+                          className="sr-only"
+                        />
+                        <input
+                          ref={backImageInputRef}
+                          id="student-id-back-input"
+                          data-testid="student-id-back-input"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => {
+                            handleAddBackImage(e.target.files?.[0] || null);
+                            e.target.value = "";
+                          }}
+                          className="sr-only"
+                        />
+                        <input
+                          ref={replaceInputRef}
+                          id="student-id-replace-input"
+                          type="file"
+                          accept={
+                            selectedFiles.length > 1
+                              ? "image/jpeg,image/png,image/webp"
+                              : "image/jpeg,image/png,image/webp,application/pdf"
+                          }
+                          onChange={(e) => {
+                            handleReplaceSlot(e.target.files?.[0] || null);
+                            e.target.value = "";
+                          }}
+                          className="sr-only"
+                        />
+
+                        <div className="rounded-2xl border-2 border-dashed border-gray-200 bg-gray-50/70 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0 shadow-2xs"
+                            >
+                              <Upload className="w-4 h-4 text-[#4B9C93]" />
+                              <span>Choose files</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => cameraInputRef.current?.click()}
+                              className="inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0 shadow-2xs"
+                            >
+                              <Camera className="w-4 h-4 text-[#4B9C93]" />
+                              <span>Open camera</span>
+                            </button>
+
+                            {selectedFiles.length === 1 && selectionSummary.mode === "images" && (
+                              <button
+                                type="button"
+                                onClick={() => backImageInputRef.current?.click()}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E6F7F3] border border-[#4B9C93]/30 px-3.5 py-2 text-xs font-semibold text-[#0F4C45] hover:bg-[#d3f2ea] cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add back of ID (Optional)</span>
+                              </button>
                             )}
                           </div>
+
+                          {selectedPreviews.length > 0 ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                              {selectedPreviews.map((item, idx) => (
+                                <div
+                                  key={`${item.side}-${item.file.name}-${idx}`}
+                                  data-testid={`selected-id-preview-${item.side}`}
+                                  className="rounded-xl border border-gray-200 bg-white p-3 space-y-2.5 shadow-2xs"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#E6F7F3] text-[#0F4C45] border border-[#4B9C93]/20">
+                                      {item.label}
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setReplaceIndex(idx);
+                                          replaceInputRef.current?.click();
+                                        }}
+                                        aria-label={`Replace ${item.label}`}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-gray-200 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                      >
+                                        <RefreshCw className="w-3 h-3" />
+                                        <span>Replace</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveSelectedFile(idx)}
+                                        aria-label={`Remove ${item.label}`}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Remove</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {item.isPdf ? (
+                                    <div className="rounded-lg border border-gray-100 bg-gray-50 p-2 space-y-2">
+                                      <div className="flex items-center gap-2 text-xs font-semibold text-gray-800 truncate">
+                                        <FileText className="w-4 h-4 text-[#4B9C93] shrink-0" />
+                                        <span className="truncate">{item.file.name}</span>
+                                      </div>
+                                      <iframe
+                                        src={item.url}
+                                        title={`${item.label} preview`}
+                                        className="w-full h-40 rounded-md bg-white border border-gray-200"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      <div className="rounded-lg border border-gray-100 bg-slate-900/95 p-1.5 flex items-center justify-center">
+                                        <img
+                                          src={item.url}
+                                          alt={`${item.label} preview`}
+                                          className="max-h-40 rounded-md object-contain"
+                                        />
+                                      </div>
+                                      <p className="text-[11px] text-gray-500 truncate">{item.file.name}</p>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-gray-500">
+                              {latestRequest?.hasDocument
+                                ? "Leave blank to keep your existing uploaded ID document, or upload 1 PDF or 1–2 ID images."
+                                : "No files selected yet. Attach 1 PDF containing both sides, or 1–2 separate images (back side is optional)."}
+                            </p>
+                          )}
                         </div>
                       </div>
 

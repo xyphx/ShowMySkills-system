@@ -39,6 +39,27 @@ export const VERIFICATION_STATUS_META = {
   },
 };
 
+export const MAX_STUDENT_ID_FILES = 2;
+export const ALLOWED_STUDENT_ID_IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"];
+export const ALLOWED_STUDENT_ID_IMAGE_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
+
+export function isPdfStudentIdFile(file) {
+  if (!file) return false;
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  return type === "application/pdf" || name.endsWith(".pdf");
+}
+
+export function isImageStudentIdFile(file) {
+  if (!file || isPdfStudentIdFile(file)) return false;
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  return (
+    ALLOWED_STUDENT_ID_IMAGE_MIMES.includes(type) ||
+    (!type && ALLOWED_STUDENT_ID_IMAGE_EXTS.some((ext) => name.endsWith(ext)))
+  );
+}
+
 export function validateStudentIdFile(file) {
   if (!file) {
     return { valid: false, error: "Select a photo or PDF scan of your student ID card." };
@@ -72,6 +93,126 @@ export function validateStudentIdFile(file) {
     };
   }
   return { valid: true, error: "" };
+}
+
+export function validateStudentIdSelection(files = []) {
+  const list = Array.isArray(files) ? files.filter(Boolean) : [];
+  if (list.length === 0) {
+    return { valid: true, mode: "empty", error: "", items: [] };
+  }
+
+  if (list.length > MAX_STUDENT_ID_FILES) {
+    return {
+      valid: false,
+      mode: "invalid",
+      error: "You can submit at most 1 PDF file or 2 separate image files (front and back).",
+      items: [],
+    };
+  }
+
+  for (const file of list) {
+    const check = validateStudentIdFile(file);
+    if (!check.valid) {
+      return { valid: false, mode: "invalid", error: check.error, items: [] };
+    }
+  }
+
+  const pdfCount = list.filter((file) => isPdfStudentIdFile(file)).length;
+  if (pdfCount > 1) {
+    return {
+      valid: false,
+      mode: "invalid",
+      error: "Upload only 1 PDF file containing both sides of your student ID.",
+      items: [],
+    };
+  }
+
+  if (pdfCount === 1 && list.length > 1) {
+    return {
+      valid: false,
+      mode: "invalid",
+      error: "Cannot submit a PDF and images together. Upload either 1 PDF or up to 2 images (JPG, PNG, or WebP).",
+      items: [],
+    };
+  }
+
+  if (pdfCount === 1) {
+    return {
+      valid: true,
+      mode: "pdf",
+      error: "",
+      items: [{ file: list[0], side: "combined", label: "Front & Back (PDF)" }],
+    };
+  }
+
+  return {
+    valid: true,
+    mode: "images",
+    error: "",
+    items: list.map((file, index) => ({
+      file,
+      side: index === 0 ? "front" : "back",
+      label: index === 0 ? "Front of ID" : "Back of ID (Optional)",
+    })),
+  };
+}
+
+export function mergeStudentIdFileSelection(
+  currentFiles = [],
+  incomingFiles = [],
+  { targetIndex = null, replaceAll = false, imagesOnly = false } = {}
+) {
+  const current = Array.isArray(currentFiles) ? currentFiles.filter(Boolean) : [];
+  const incoming = Array.isArray(incomingFiles)
+    ? incomingFiles.filter(Boolean)
+    : incomingFiles
+    ? [incomingFiles]
+    : [];
+
+  if (incoming.length === 0) {
+    return {
+      ...validateStudentIdSelection(current),
+      files: current,
+    };
+  }
+
+  if (imagesOnly) {
+    for (const file of incoming) {
+      if (isPdfStudentIdFile(file) || !isImageStudentIdFile(file)) {
+        return {
+          valid: false,
+          mode: "invalid",
+          error: "Only JPG, PNG, or WebP images can be captured or added as separate ID sides.",
+          files: current,
+          items: validateStudentIdSelection(current).items,
+        };
+      }
+    }
+  }
+
+  let nextFiles;
+  if (replaceAll) {
+    nextFiles = [...incoming];
+  } else if (targetIndex !== null && targetIndex !== undefined && targetIndex >= 0) {
+    nextFiles = [...current];
+    nextFiles[targetIndex] = incoming[0];
+    nextFiles = nextFiles.filter(Boolean);
+  } else {
+    nextFiles = [...current, ...incoming];
+  }
+
+  const checked = validateStudentIdSelection(nextFiles);
+  if (!checked.valid) {
+    return {
+      ...checked,
+      files: current,
+    };
+  }
+
+  return {
+    ...checked,
+    files: nextFiles,
+  };
 }
 
 export function getVerificationStatusMeta(status) {

@@ -543,9 +543,13 @@ export const verificationService = {
     return Array.isArray(res?.requests) ? res.requests : [];
   },
 
-  fetchDocumentBlob: async (verificationId) => {
+  fetchDocumentBlob: async (verificationId, index = null) => {
+    const query =
+      index !== null && index !== undefined && index !== ""
+        ? `?index=${encodeURIComponent(index)}`
+        : "";
     return apiRequest(
-      `/verifications/${encodeURIComponent(verificationId)}/document`,
+      `/verifications/${encodeURIComponent(verificationId)}/document${query}`,
       "GET",
       null,
       {},

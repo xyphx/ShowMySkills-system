@@ -48,6 +48,46 @@ const auditHistoryEntrySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const verificationDocumentSchema = new mongoose.Schema(
+  {
+    side: {
+      type: String,
+      enum: ['front', 'back', 'combined', 'document'],
+      default: 'document',
+    },
+    label: {
+      type: String,
+      default: '',
+    },
+    docName: {
+      type: String,
+      default: '',
+    },
+    docMimeType: {
+      type: String,
+      default: '',
+    },
+    docSizeBytes: {
+      type: Number,
+      default: 0,
+    },
+    docUrl: {
+      type: String,
+      default: '',
+    },
+    docFileId: {
+      type: String,
+      default: '',
+    },
+    storageProvider: {
+      type: String,
+      enum: ['', 'centralized', 'legacy'],
+      default: '',
+    },
+  },
+  { _id: false }
+);
+
 const verificationRequestSchema = new mongoose.Schema(
   {
     user: {
@@ -115,6 +155,10 @@ const verificationRequestSchema = new mongoose.Schema(
       type: String,
       enum: ['', 'centralized', 'legacy'],
       default: '',
+    },
+    documents: {
+      type: [verificationDocumentSchema],
+      default: [],
     },
     notes: {
       type: String,

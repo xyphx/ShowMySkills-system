@@ -57,6 +57,36 @@ function normalizeVerificationItem(raw) {
     status: raw.status || "pending",
     docName: raw.docName || "Verification Document",
     hasDocument: Boolean(raw.hasDocument || raw.documentEndpoint),
+    documents:
+      Array.isArray(raw.documents) && raw.documents.length > 0
+        ? raw.documents.map((doc, idx) => ({
+            index: doc.index ?? idx,
+            side: doc.side || (doc.docMimeType === "application/pdf" ? "combined" : idx === 0 ? "front" : "back"),
+            label:
+              doc.label ||
+              (doc.docMimeType === "application/pdf"
+                ? "Front & Back (PDF)"
+                : idx === 0
+                ? "Front"
+                : "Back"),
+            docName: doc.docName || raw.docName || `Document ${idx + 1}`,
+            docMimeType: doc.docMimeType || "",
+            docSizeBytes: Number(doc.docSizeBytes || 0),
+            hasDocument: Boolean(doc.hasDocument ?? (raw.hasDocument || raw.documentEndpoint)),
+          }))
+        : Boolean(raw.hasDocument || raw.documentEndpoint)
+        ? [
+            {
+              index: 0,
+              side: raw.docMimeType === "application/pdf" ? "combined" : "front",
+              label: raw.docMimeType === "application/pdf" ? "Front & Back (PDF)" : "Front",
+              docName: raw.docName || "Verification Document",
+              docMimeType: raw.docMimeType || "",
+              docSizeBytes: Number(raw.docSizeBytes || 0),
+              hasDocument: true,
+            },
+          ]
+        : [],
   };
 }
 
@@ -66,6 +96,7 @@ export default function AdminVerificationsPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending");
   const [selectedId, setSelectedId] = useState(null);
+  const [activeDocIndex, setActiveDocIndex] = useState(0);
   const [draftsById, setDraftsById] = useState({});
   const [savingBatch, setSavingBatch] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -107,7 +138,19 @@ export default function AdminVerificationsPage() {
     [verifications, selectedId]
   );
 
-  // Load private document preview cleanly when opening a verification item
+  useEffect(() => {
+    setActiveDocIndex(0);
+  }, [selectedId]);
+
+  const selectedDocuments = useMemo(() => {
+    if (!selectedVer) return [];
+    return Array.isArray(selectedVer.documents) ? selectedVer.documents : [];
+  }, [selectedVer]);
+
+  const activeDoc =
+    selectedDocuments[activeDocIndex] || selectedDocuments[0] || null;
+
+  // Load private document preview cleanly when opening a verification item or switching sides
   useEffect(() => {
     let active = true;
     let objectUrlToRevoke = "";
@@ -115,14 +158,15 @@ export default function AdminVerificationsPage() {
     setDocPreviewUrl("");
     setDocPreviewError("");
 
-    if (!selectedVer || !selectedVer.hasDocument) {
+    if (!selectedVer || (!selectedVer.hasDocument && !activeDoc?.hasDocument)) {
       setDocPreviewLoading(false);
       return undefined;
     }
 
+    const docIdx = activeDoc?.index ?? 0;
     setDocPreviewLoading(true);
     verificationService
-      .fetchDocumentBlob(selectedVer.id)
+      .fetchDocumentBlob(selectedVer.id, docIdx)
       .then((blob) => {
         if (!active) return;
         objectUrlToRevoke = URL.createObjectURL(blob);
@@ -141,7 +185,7 @@ export default function AdminVerificationsPage() {
       active = false;
       if (objectUrlToRevoke) URL.revokeObjectURL(objectUrlToRevoke);
     };
-  }, [selectedVer]);
+  }, [selectedVer, activeDoc]);
 
   const updateDraft = (id, patch) => {
     setErrorMessage("");
@@ -790,32 +834,78 @@ export default function AdminVerificationsPage() {
                   )}
 
                   {/* Private ID Document Preview */}
-                  <div className="border border-gray-200 rounded-2xl overflow-hidden bg-slate-900 text-white p-4 flex flex-col items-center justify-center min-h-[220px] text-center">
-                    {docPreviewLoading ? (
-                      <p className="text-xs text-slate-300">Loading private student ID card...</p>
-                    ) : docPreviewUrl ? (
-                      selectedVer.docMimeType === "application/pdf" ? (
-                        <iframe
-                          src={docPreviewUrl}
-                          title={`ID Document for ${selectedVer.applicantName}`}
-                          className="w-full h-72 rounded-xl bg-white"
-                        />
-                      ) : (
-                        <img
-                          src={docPreviewUrl}
-                          alt={`ID Document for ${selectedVer.applicantName}`}
-                          className="max-h-72 rounded-xl object-contain"
-                        />
-                      )
-                    ) : (
-                      <>
-                        <FileText className="w-10 h-10 text-[#4B9C93] mb-2" />
-                        <p className="text-sm font-semibold">{selectedVer.docName}</p>
-                        <p className="text-xs text-slate-400 mt-1">
-                          {docPreviewError || "No stored private document preview available for this record."}
-                        </p>
-                      </>
+                  <div className="border border-gray-200 rounded-2xl overflow-hidden bg-slate-900 text-white p-4 space-y-3">
+                    {selectedDocuments.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-700/80">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {selectedDocuments.map((doc, idx) => {
+                            const isActive = idx === activeDocIndex || (selectedDocuments.length === 1 && idx === 0);
+                            return (
+                              <button
+                                key={`${doc.side}-${doc.index}-${idx}`}
+                                type="button"
+                                data-testid={`admin-doc-tab-${doc.side}-${idx}`}
+                                onClick={() => setActiveDocIndex(idx)}
+                                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                  isActive
+                                    ? "bg-[#4B9C93] text-white"
+                                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                }`}
+                              >
+                                {doc.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px] text-slate-300 min-w-0">
+                          <span className="truncate max-w-[180px]">
+                            {activeDoc?.docName || selectedVer.docName}
+                          </span>
+                          {docPreviewUrl && (
+                            <a
+                              href={docPreviewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#99F6E4] font-semibold underline whitespace-nowrap"
+                            >
+                              Open {activeDoc?.label || "Document"}
+                            </a>
+                          )}
+                        </div>
+                      </div>
                     )}
+
+                    <div className="flex flex-col items-center justify-center min-h-[220px] text-center">
+                      {docPreviewLoading ? (
+                        <p className="text-xs text-slate-300">
+                          Loading private {activeDoc?.label ? `${activeDoc.label.toLowerCase()} ` : ""}student ID card...
+                        </p>
+                      ) : docPreviewUrl ? (
+                        (activeDoc?.docMimeType || selectedVer.docMimeType) === "application/pdf" ? (
+                          <iframe
+                            src={docPreviewUrl}
+                            title={`ID Document (${activeDoc?.label || "PDF"}) for ${selectedVer.applicantName}`}
+                            className="w-full h-72 rounded-xl bg-white"
+                          />
+                        ) : (
+                          <img
+                            src={docPreviewUrl}
+                            alt={`ID Document (${activeDoc?.label || "Image"}) for ${selectedVer.applicantName}`}
+                            className="max-h-72 rounded-xl object-contain"
+                          />
+                        )
+                      ) : (
+                        <>
+                          <FileText className="w-10 h-10 text-[#4B9C93] mb-2" />
+                          <p className="text-sm font-semibold">
+                            {activeDoc?.docName || selectedVer.docName}
+                          </p>
+                          <p className="text-xs text-slate-400 mt-1">
+                            {docPreviewError || "No stored private document preview available for this record."}
+                          </p>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {/* Staged Notes / Reasons / Student Message */}
