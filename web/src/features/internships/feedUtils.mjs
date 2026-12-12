@@ -1,3 +1,5 @@
+import { VERIFICATION_REMINDER_DESCRIPTION } from "../verification/reminderModalUtils.mjs";
+
 export function getDiscoveryViewState({
   loading,
   searchPending,
@@ -193,6 +195,75 @@ export function resolveGuestActionAttempt({ accessToken, action, onRequireLogin 
   return { blocked: true, prompt };
 }
 
+export function deriveStudentEligibilityFromUser(user, referenceDate = new Date()) {
+  if (!user) return null;
+  const role = String(user.role || user.user?.role || "").trim().toLowerCase();
+  if (!role) return null;
+
+  if (role !== "student") {
+    return {
+      role,
+      verificationStatus: "approved",
+      isVerified: true,
+      graduationExpired: false,
+      canOpenDetails: true,
+      canSaveInternships: true,
+      canSwipeDiscover: true,
+      blockCode: null,
+      discoveryBlockCode: null,
+      blockMessage: "",
+    };
+  }
+
+  const rawStatus = String(user.studentVerificationStatus || "").trim().toLowerCase();
+  const isApproved = Boolean(user.collegeIdVerified || rawStatus === "approved");
+  const verificationStatus = isApproved ? "approved" : rawStatus || "not_submitted";
+  const parsedGradYear = Number(user.graduationYear);
+  const hasGradYear =
+    user.graduationYear !== undefined &&
+    user.graduationYear !== null &&
+    user.graduationYear !== "" &&
+    Number.isInteger(parsedGradYear);
+  const graduationExpired =
+    isApproved &&
+    Boolean(user.graduationYearVerified) &&
+    hasGradYear &&
+    parsedGradYear < referenceDate.getFullYear();
+
+  if (graduationExpired) {
+    return {
+      role: "student",
+      verificationStatus,
+      isVerified: false,
+      graduationExpired: true,
+      canOpenDetails: false,
+      canSaveInternships: false,
+      canSwipeDiscover: false,
+      blockCode: "GRADUATION_EXPIRED",
+      discoveryBlockCode: "GRADUATION_EXPIRED",
+      blockMessage:
+        "Your confirmed graduation year has passed. Contact support or request an admin review to update it.",
+    };
+  }
+
+  const canOpenDetails = isApproved;
+  const pendingCount = Number(user.pendingVerificationActionCount || 0);
+  const canSwipeDiscover = isApproved || (verificationStatus === "pending" && pendingCount < 5);
+
+  return {
+    role: "student",
+    verificationStatus,
+    isVerified: isApproved,
+    graduationExpired: false,
+    canOpenDetails,
+    canSaveInternships: isApproved,
+    canSwipeDiscover,
+    blockCode: isApproved ? null : "VERIFICATION_REQUIRED",
+    discoveryBlockCode: isApproved ? null : verificationStatus === "pending" && !canSwipeDiscover ? "PENDING_ACTION_LIMIT_REACHED" : "VERIFICATION_REQUIRED",
+    blockMessage: VERIFICATION_REMINDER_DESCRIPTION,
+  };
+}
+
 export function resolveStudentActionGate({ eligibility, action } = {}) {
   if (!eligibility || eligibility.role !== "student") {
     return { blocked: false, banner: null };
@@ -213,6 +284,22 @@ export function resolveStudentActionGate({ eligibility, action } = {}) {
         href: "/help",
       },
     };
+  }
+
+  if (normalized === "details" || normalized === "view") {
+    if (!eligibility.canOpenDetails) {
+      return {
+        blocked: true,
+        banner: {
+          code: eligibility.blockCode || "VERIFICATION_REQUIRED",
+          title: "Student Verification Needed",
+          message: VERIFICATION_REMINDER_DESCRIPTION,
+          ctaLabel: "Verify Profile",
+          href: "/verification",
+        },
+      };
+    }
+    return { blocked: false, banner: null };
   }
 
   if (normalized === "saved" || normalized === "save") {

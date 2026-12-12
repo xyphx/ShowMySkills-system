@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { ArrowRight, ShieldCheck, X } from "lucide-react";
 import {
+  VERIFICATION_REMINDER_DESCRIPTION,
   VERIFICATION_REMINDER_PATH,
   getModalFocusableElements,
   lockBodyScroll,
@@ -16,6 +17,10 @@ export default function StudentVerificationReminderModal({
   isOpen,
   onClose,
   onNavigate,
+  title = "Student Verification Needed",
+  description = VERIFICATION_REMINDER_DESCRIPTION,
+  ctaLabel = "Verify Profile",
+  href = VERIFICATION_REMINDER_PATH,
 }) {
   const [mounted, setMounted] = useState(false);
   const dialogRef = useRef(null);
@@ -105,7 +110,7 @@ export default function StudentVerificationReminderModal({
           handleDismiss("backdrop");
         }
       }}
-      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/35 backdrop-blur-[2px]"
     >
       <div
         ref={dialogRef}
@@ -138,25 +143,25 @@ export default function StudentVerificationReminderModal({
             id="verification-reminder-title"
             className="text-lg sm:text-xl font-bold text-gray-900 leading-snug"
           >
-            Student Verification Needed
+            {title}
           </h2>
 
           <p
             id="verification-reminder-description"
             className="mt-2.5 text-xs sm:text-sm text-gray-600 leading-relaxed"
           >
-            Upload your student ID card to unlock saved internships, role details, and unlimited discovery access.
+            {description}
           </p>
         </div>
 
         <Link
           ref={verifyButtonRef}
           id="verification-reminder-cta"
-          href={VERIFICATION_REMINDER_PATH}
+          href={href}
           onClick={handleNavigate}
           className="mt-6 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F4C45] hover:bg-[#135D54] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4B9C93] focus-visible:ring-offset-2"
         >
-          <span>Verify Profile</span>
+          <span>{ctaLabel}</span>
           <ArrowRight className="w-4 h-4 shrink-0" />
         </Link>
       </div>

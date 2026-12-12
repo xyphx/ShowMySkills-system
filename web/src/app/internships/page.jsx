@@ -23,16 +23,19 @@ import {
   BadgeCheck,
   LogIn,
   ArrowRight,
-  ShieldCheck,
 } from "lucide-react";
 
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
+import StudentVerificationReminderModal from "@/components/StudentVerificationReminderModal";
 import CompanyLogo from "@/components/CompanyLogo";
 import InternshipCard from "@/features/internships/InternshipCard";
 import { apiRequest, getApiBaseUrl, tokenStorage } from "@/services/apiClient";
+import { useAuth } from "@/hooks/useAuth";
+import { VERIFICATION_REMINDER_DESCRIPTION } from "@/features/verification/reminderModalUtils.mjs";
 import {
   createPageRequestRegistry,
+  deriveStudentEligibilityFromUser,
   getGuestLoginBannerContent,
   resolveGuestActionAttempt,
   resolveStudentActionGate,
@@ -73,6 +76,7 @@ const EMPTY_FILTERS = {
 
 export default function InternshipsPage() {
   const router = useRouter();
+  const { user: authUser } = useAuth();
   const [cards, setCards] = useState([]);
   const [allInternships, setAllInternships] = useState([]);
   const [pagination, setPagination] = useState({
@@ -394,10 +398,13 @@ export default function InternshipsPage() {
     return result.blocked;
   };
 
+  const effectiveStudentEligibility =
+    studentEligibility || deriveStudentEligibilityFromUser(authUser);
+
   const guardStudentEligibilityAction = (action) => {
-    if (!studentEligibility) return false;
+    if (!effectiveStudentEligibility) return false;
     const gate = resolveStudentActionGate({
-      eligibility: studentEligibility,
+      eligibility: effectiveStudentEligibility,
       action,
     });
     if (gate.blocked && gate.banner) {
@@ -406,6 +413,18 @@ export default function InternshipsPage() {
       return true;
     }
     return false;
+  };
+
+  const handleOpenInternshipDetails = (internship) => {
+    if (!internship?.id) return;
+    if (guardStudentEligibilityAction("details")) return;
+    router.push(`/internships/details?id=${encodeURIComponent(internship.id)}`);
+  };
+
+  const handleDetailLinkClick = (event) => {
+    if (guardStudentEligibilityAction("details")) {
+      event.preventDefault();
+    }
   };
 
   const applyPostActionEligibility = (actionRes) => {
@@ -664,6 +683,17 @@ export default function InternshipsPage() {
 
       <div className="flex-1 md:ml-[220px] ml-0 flex flex-col h-screen overflow-hidden relative">
         <DashboardHeader />
+        <StudentVerificationReminderModal
+          isOpen={Boolean(studentAccessBanner)}
+          onClose={() => setStudentAccessBanner(null)}
+          onNavigate={() => setStudentAccessBanner(null)}
+          title={studentAccessBanner?.title || "Student Verification Needed"}
+          description={studentAccessBanner?.code === "GRADUATION_EXPIRED"
+            ? studentAccessBanner.message
+            : VERIFICATION_REMINDER_DESCRIPTION}
+          ctaLabel={studentAccessBanner?.ctaLabel || "Verify Profile"}
+          href={studentAccessBanner?.href || "/verification"}
+        />
 
         {/* Toast notifications */}
         <AnimatePresence>
@@ -731,55 +761,6 @@ export default function InternshipsPage() {
                         setGuestLoginBanner(null);
                       }}
                       className="shrink-0 rounded-full p-1.5 text-[#CCFBF1] hover:bg-white/15 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-              {studentAccessBanner && (
-                <motion.div
-                  id="student-verification-banner"
-                  data-testid="student-verification-banner"
-                  role="alert"
-                  aria-live="polite"
-                  initial={{ opacity: 0, y: -12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  className={`mb-3 w-full rounded-2xl border-2 shadow-lg ${
-                    studentAccessBanner.code === "GRADUATION_EXPIRED"
-                      ? "border-amber-400 bg-amber-900 text-white"
-                      : "border-[#4B9C93] bg-[#0F4C45] text-white"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-3.5">
-                    <Link
-                      href={studentAccessBanner.href || "/verification"}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-xl"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#99F6E4]">
-                          <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs sm:text-sm font-bold text-white leading-snug">
-                            {studentAccessBanner.title}
-                          </p>
-                          <p className="text-[11px] sm:text-xs text-white/85 mt-0.5 leading-snug">
-                            {studentAccessBanner.message}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-full bg-white px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-bold text-[#0F4C45] shadow-xs">
-                        {studentAccessBanner.ctaLabel || "Verify Profile"}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </span>
-                    </Link>
-                    <button
-                      type="button"
-                      aria-label="Dismiss verification notice"
-                      onClick={() => setStudentAccessBanner(null)}
-                      className="shrink-0 rounded-full p-1.5 text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -1034,6 +1015,9 @@ export default function InternshipsPage() {
                         isTopCard={index === 0}
                         indexOffset={index}
                         onSwipe={handleCardSwipe}
+                        onOpenDetails={
+                          index === 0 ? handleOpenInternshipDetails : undefined
+                        }
                         swipeDirection={
                           index === 0 ? buttonSwipeDirection : null
                         }
@@ -1208,6 +1192,7 @@ export default function InternshipsPage() {
                           <h3 className="font-bold text-gray-900 text-base truncate">
                             <Link
                               href={detailHref}
+                              onClick={handleDetailLinkClick}
                               className="hover:text-[#4B9C93] transition-colors after:absolute after:inset-0 after:rounded-2xl"
                             >
                               {intern.role || "Internship"}
@@ -1361,6 +1346,7 @@ export default function InternshipsPage() {
                           <h3 className="font-bold text-gray-900 text-base truncate">
                             <Link
                               href={`/student/internships/${intern._id}`}
+                              onClick={handleDetailLinkClick}
                               className="hover:text-[#4B9C93] transition-colors"
                             >
                               {intern.role || "Internship"}
@@ -1434,6 +1420,7 @@ export default function InternshipsPage() {
                         ) : (
                           <Link
                             href={`/student/internships/${intern._id}`}
+                            onClick={handleDetailLinkClick}
                             className="px-4 py-2 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5 shadow-sm"
                           >
                             Apply Now

@@ -34,6 +34,7 @@ import {
   validateStudentIdFile,
 } from '../web/src/features/verification/verificationUtils.mjs';
 import {
+  VERIFICATION_REMINDER_DESCRIPTION,
   VERIFICATION_REMINDER_PATH,
   getModalFocusableElements,
   getNextTrapTarget,
@@ -41,7 +42,10 @@ import {
   processReminderKeyDown,
   restoreReminderFocus,
 } from '../web/src/features/verification/reminderModalUtils.mjs';
-import { resolveStudentActionGate } from '../web/src/features/internships/feedUtils.mjs';
+import {
+  deriveStudentEligibilityFromUser,
+  resolveStudentActionGate,
+} from '../web/src/features/internships/feedUtils.mjs';
 
 function createMockRes() {
   return {
@@ -886,9 +890,9 @@ test('Student verification reminder modal: centered blurred dialog, navigation, 
   assert(headerSource.includes('LOGIN_VERIFICATION_REMINDER_DURATION_MS'));
   assert(!headerSource.includes('Verify Now →'), 'Old horizontal banner markup should be removed from DashboardHeader');
 
-  // Modal renders via full-screen dimmed + blurred portal backdrop and unmounts cleanly when closed
+  // Modal renders via full-screen light dimmed + blurred portal backdrop and unmounts cleanly when closed
   assert(modalSource.includes('createPortal'));
-  assert(modalSource.includes('fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm'));
+  assert(modalSource.includes('fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/35 backdrop-blur-[2px]'));
   assert(modalSource.includes('if (!isOpen || !mounted || typeof document === "undefined") {\n    return null;'));
   assert(modalSource.includes('role="dialog"'));
   assert(modalSource.includes('aria-modal="true"'));
@@ -896,10 +900,87 @@ test('Student verification reminder modal: centered blurred dialog, navigation, 
   assert(modalSource.includes('aria-describedby="verification-reminder-description"'));
   assert(modalSource.includes('max-w-[340px] sm:max-w-[360px]'));
   assert(modalSource.includes('Student Verification Needed'));
+  assert(modalSource.includes('VERIFICATION_REMINDER_DESCRIPTION'));
   assert(modalSource.includes('Verify Profile'));
-  assert(modalSource.includes('href={VERIFICATION_REMINDER_PATH}'));
+  assert(modalSource.includes('href = VERIFICATION_REMINDER_PATH'));
+  assert(modalSource.includes('href={href}'));
   assert(modalSource.includes('aria-label="Close verification reminder"'));
   assert(modalSource.includes('handleDismiss("backdrop")'));
   assert(modalSource.includes('shouldRestoreFocusRef.current = false'));
   assert(modalSource.includes('unlockScroll()'));
+});
+
+test('Verification reminder wording & discovery card detail-click stays on discovery page for unverified/pending students', async () => {
+  // 1. Wording consistently mentions both sides in one PDF or two separate images (JPG, PNG, or WebP)
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /front and back of your student ID/i);
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /one PDF/i);
+  assert.match(VERIFICATION_REMINDER_DESCRIPTION, /two separate images \(JPG, PNG, or WebP\)/i);
+
+  // 2. Unverified and pending students attempting to open internship details are blocked on discovery
+  const unverifiedElig = deriveStudentEligibilityFromUser({
+    role: 'student',
+    collegeIdVerified: false,
+    studentVerificationStatus: 'not_submitted',
+  });
+  const unverifiedDetailGate = resolveStudentActionGate({
+    eligibility: unverifiedElig,
+    action: 'details',
+  });
+  assert.equal(unverifiedDetailGate.blocked, true);
+  assert.equal(unverifiedDetailGate.banner.title, 'Student Verification Needed');
+  assert.equal(unverifiedDetailGate.banner.message, VERIFICATION_REMINDER_DESCRIPTION);
+  assert.equal(unverifiedDetailGate.banner.ctaLabel, 'Verify Profile');
+  assert.equal(unverifiedDetailGate.banner.href, '/verification');
+
+  const pendingElig = deriveStudentEligibilityFromUser({
+    role: 'student',
+    collegeIdVerified: false,
+    studentVerificationStatus: 'pending',
+    pendingVerificationActionCount: 1,
+  });
+  // Pending student can still swipe (count < 5) but opening details keeps them on discovery with modal
+  assert.equal(resolveStudentActionGate({ eligibility: pendingElig, action: 'accepted' }).blocked, false);
+  const pendingDetailGate = resolveStudentActionGate({
+    eligibility: pendingElig,
+    action: 'details',
+  });
+  assert.equal(pendingDetailGate.blocked, true);
+  assert.equal(pendingDetailGate.banner.href, '/verification');
+
+  // 3. Verified non-expired student, company, admin, and guest retain detail navigation
+  const verifiedElig = deriveStudentEligibilityFromUser({
+    role: 'student',
+    collegeIdVerified: true,
+    studentVerificationStatus: 'approved',
+    graduationYear: new Date().getFullYear() + 1,
+    graduationYearVerified: true,
+  });
+  assert.equal(resolveStudentActionGate({ eligibility: verifiedElig, action: 'details' }).blocked, false);
+
+  for (const role of ['company', 'admin']) {
+    const elig = deriveStudentEligibilityFromUser({ role });
+    assert.equal(resolveStudentActionGate({ eligibility: elig, action: 'details' }).blocked, false);
+  }
+  assert.equal(deriveStudentEligibilityFromUser(null), null);
+  assert.equal(resolveStudentActionGate({ eligibility: null, action: 'details' }).blocked, false);
+
+  // 4. Discovery page & InternshipCard wire detail click interception cleanly before router.push
+  const discoverySource = await fs.readFile(
+    new URL('../web/src/app/internships/page.jsx', import.meta.url),
+    'utf-8'
+  );
+  const cardSource = await fs.readFile(
+    new URL('../web/src/features/internships/InternshipCard.jsx', import.meta.url),
+    'utf-8'
+  );
+
+  assert(cardSource.includes('if (typeof onOpenDetails === "function")'));
+  assert(cardSource.includes('onOpenDetails(internship);'));
+
+  assert(discoverySource.includes('const handleOpenInternshipDetails = (internship) =>'));
+  assert(discoverySource.includes('if (guardStudentEligibilityAction("details")) return;'));
+  assert(discoverySource.includes('onClick={handleDetailLinkClick}'));
+  assert(discoverySource.includes('<StudentVerificationReminderModal'));
+  assert(discoverySource.includes('VERIFICATION_REMINDER_DESCRIPTION'));
+  assert(discoverySource.includes('onClose={() => setStudentAccessBanner(null)}'));
 });
