@@ -9,6 +9,8 @@ import Notification from '../models/Notification.js';
 import { storageService } from '../services/storageService.js';
 import { parseGraduationYear } from '../utils/studentVerificationPolicy.js';
 import { sanitizeVerificationRequest } from '../utils/verificationSerializer.js';
+import { emailService } from '../services/emailService.js';
+import { classifyRoleChange } from '../emails/roleNormalization.js';
 
 const buildVerificationNotificationPayload = ({ status, message, rejectionReason, holdReason, confirmedGraduationYear }) => {
   const customMessage = typeof message === 'string' ? message.trim() : '';
@@ -138,16 +140,23 @@ export const adminController = {
         }
       }
 
-      // 2. Student community tag filter (Regular Student vs Ambassador)
+      // 2. Student community tag filter
       if (roleTag && String(roleTag).toLowerCase() !== 'all') {
         const normalizedTag = String(roleTag).trim().toLowerCase();
-        if (normalizedTag === 'regular student' || normalizedTag === 'regular') {
-          // Legacy community values are grouped with regular students for safe display/filtering.
+        if (normalizedTag === 'student') {
           filter.roleTag = {
-            $in: ['Regular Student', 'Regular', 'Admin', 'Maintainer', 'Promoter', 'Contributor', null],
+            $in: ['Student', null],
           };
+        } else if (normalizedTag === 'contributor') {
+          filter.roleTag = 'Contributor';
+        } else if (normalizedTag === 'promoter') {
+          filter.roleTag = 'Promoter';
         } else if (normalizedTag === 'ambassador') {
           filter.roleTag = 'Ambassador';
+        } else if (normalizedTag === 'maintainer') {
+          filter.roleTag = 'Maintainer';
+        } else if (normalizedTag === 'admin') {
+          filter.roleTag = 'Admin';
         }
       }
 
@@ -243,25 +252,37 @@ export const adminController = {
     }
   },
 
-  // Assign platform community tag to a student (Regular Student, Ambassador)
+  // Assign platform community tag to a student
   updateRoleTag: async (req, res, next) => {
     try {
       const { id } = req.params;
       const { roleTag } = req.body;
 
-      // Only allow essential student community tags: Regular Student and Ambassador.
-      // Admin is strictly an account role, never a student community tag.
-      let normalizedTag = roleTag;
-      if (normalizedTag === 'Regular') {
-        normalizedTag = 'Regular Student';
-      }
+      const canonicalTags = {
+        student: 'Student',
+        contributor: 'Contributor',
+        promoter: 'Promoter',
+        ambassador: 'Ambassador',
+        maintainer: 'Maintainer',
+        admin: 'Admin',
+      };
 
-      const validTags = ['Regular Student', 'Ambassador'];
-      if (!validTags.includes(normalizedTag)) {
+      const normalizedTag = canonicalTags[String(roleTag || '').trim().toLowerCase()];
+      const validTags = ['Student', 'Contributor', 'Promoter', 'Ambassador', 'Maintainer', 'Admin'];
+
+      if (!normalizedTag || !validTags.includes(normalizedTag)) {
         return res.status(400).json({
           success: false,
-          message: `Invalid student community tag. Admin is an account role, not a community tag. Valid student community honors are: ${validTags.join(', ')}`,
+          message: `Invalid student community tag. Valid tags are: ${validTags.join(', ')}`,
         });
+      }
+
+      let previousRoleTag = null;
+      if (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById) {
+        const existingStudent = await User.findById(id).select('role roleTag');
+        if (existingStudent) {
+          previousRoleTag = existingStudent.roleTag;
+        }
       }
 
       const user = await User.findOneAndUpdate(
@@ -279,6 +300,24 @@ export const adminController = {
           });
         }
         return res.status(404).json({ success: false, message: 'Student not found' });
+      }
+
+      const roleChange = classifyRoleChange(previousRoleTag, normalizedTag);
+      if (roleChange.changed && user.email) {
+        if (roleChange.eventType === 'assigned') {
+          await emailService.sendRoleAssigned({
+            to: user.email,
+            name: user.name,
+            assignedRole: roleChange.newRole,
+          });
+        } else {
+          await emailService.sendRoleChanged({
+            to: user.email,
+            name: user.name,
+            previousRole: roleChange.previousRole,
+            newRole: roleChange.newRole,
+          });
+        }
       }
 
       res.json({
@@ -600,6 +639,37 @@ export const adminController = {
             type: 'verification',
             link: '/verification',
           });
+        }
+      }
+
+      if (status !== previousStatus && updatedRequest?.user) {
+        let studentDoc = null;
+        if (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById) {
+          try {
+            studentDoc = await User.findById(updatedRequest.user._id || updatedRequest.user).select('name email');
+          } catch (lookupErr) {
+            console.warn('Student lookup for verification email skipped:', lookupErr.message);
+          }
+        }
+
+        if (studentDoc?.email) {
+          const idempKey = `student-verification:${updatedRequest._id || id}:${status}:${previousStatus || 'initial'}`;
+          if (status === 'approved') {
+            await emailService.sendStudentVerificationApproved({
+              to: studentDoc.email,
+              studentName: studentDoc.name,
+              requestId: updatedRequest._id || id,
+              idempotencyKey: idempKey,
+            });
+          } else if (status === 'rejected') {
+            await emailService.sendStudentVerificationRejected({
+              to: studentDoc.email,
+              studentName: studentDoc.name,
+              rejectionReason: rejectionReason || '',
+              requestId: updatedRequest._id || id,
+              idempotencyKey: idempKey,
+            });
+          }
         }
       }
 

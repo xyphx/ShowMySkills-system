@@ -7,6 +7,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
 import { getUserDashboardPath, getUserRole } from "@/hooks/useAuth";
 import { markLoginVerificationReminderPending } from "@/features/verification/verificationUtils.mjs";
+import { requestGoogleAccessToken } from "@/features/auth/googleAuth";
 
 const roleConfigs = {
   student: {
@@ -55,6 +56,7 @@ function LoginFormContent() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
   const [challengeId, setChallengeId] = useState(null);
   const [factorCode, setFactorCode] = useState("");
@@ -154,10 +156,30 @@ function LoginFormContent() {
     }
   };
 
-  const handleGoogleSignIn = () => {
-    setError(
-      `Google sign-in is not supported for ${config.title}. Please sign in using your email and password.`
-    );
+  const handleGoogleSignIn = async () => {
+    if (activeRole === "admin" || activeRole === "college") {
+      setError(
+        `Google sign-in is not supported for ${config.title}. Please sign in using your email and password.`
+      );
+      return;
+    }
+
+    if (googleLoading || loading) return;
+    setError("");
+    setGoogleLoading(true);
+    try {
+      const accessToken = await requestGoogleAccessToken();
+      const res = await authService.googleAuth({
+        accessToken,
+        role: activeRole,
+      });
+      const resolvedRole = res?.data?.role || res?.data?.user?.role || activeRole;
+      const targetRoute = getUserDashboardPath(resolvedRole) || config.dashboardRoute;
+      router.push(targetRoute);
+    } catch (err) {
+      setError(err.message || "Google sign-in failed. Please try again.");
+      setGoogleLoading(false);
+    }
   };
 
   return (
@@ -370,7 +392,8 @@ function LoginFormContent() {
             <button
               type="button"
               onClick={handleGoogleSignIn}
-              className="w-full h-[48px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
+              disabled={googleLoading || loading}
+              className="w-full h-[48px] rounded-xl border border-[#D1D5DC] bg-white hover:bg-gray-50 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M9.99993 3.95833C11.4749 3.95833 12.6499 4.47083 13.4541 4.9L16.0291 2.325C14.5333 0.8875 12.4208 0 9.99993 0C6.09993 0 2.6666 2.35 1.0166 5.77917L4.18743 8.24583C5.0541 5.47083 7.3166 3.95833 9.99993 3.95833Z" fill="#4285F4" />
@@ -379,7 +402,7 @@ function LoginFormContent() {
                 <path d="M9.99993 19.9999C12.6999 19.9999 14.9708 19.1124 16.6374 17.5499L13.6249 15.2082C12.7874 15.7707 11.7124 16.1041 9.99993 16.1041C7.3166 16.1041 5.0541 14.5916 4.18743 12.6499L1.0166 15.1166C2.6666 17.6499 6.09993 19.9999 9.99993 19.9999Z" fill="#EA4335" />
               </svg>
               <span className="text-sm font-medium text-[#005F5A]">
-                Continue with Google
+                {googleLoading ? "Connecting to Google..." : "Continue with Google"}
               </span>
             </button>
           </>

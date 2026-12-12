@@ -220,6 +220,7 @@ router.get('/two-factor', authMiddleware, authController.getTwoFactor);
  */
 router.post('/send-otp', otpRateLimiter, authController.sendOtp);
 router.post('/verify-otp', otpRateLimiter, authController.verifyOtp);
+router.post('/google', authRateLimiter, authController.googleAuth);
 
 router.post(
   '/register',
@@ -278,6 +279,8 @@ router.post(
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.post('/verify-email', otpRateLimiter, authController.verifyEmail);
+router.post('/verify-email-link', otpRateLimiter, authController.verifyEmailLink);
+router.get('/verify-email-link', otpRateLimiter, authController.verifyEmailLink);
 
 /**
  * @openapi
@@ -322,6 +325,8 @@ router.post('/verify-email', otpRateLimiter, authController.verifyEmail);
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.post('/forgot-password', authRateLimiter, authController.forgotPassword);
+router.post('/delete-account/request-otp', authMiddleware, otpRateLimiter, authController.requestAccountDeletionOtp);
+router.post('/delete-account/confirm', authMiddleware, otpRateLimiter, authController.confirmAccountDeletion);
 
 /**
  * @openapi
