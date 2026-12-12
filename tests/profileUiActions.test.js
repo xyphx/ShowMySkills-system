@@ -33,7 +33,15 @@ test("profile page navigates edit, upload resume, and completion actions to /set
   assert.match(header, /onClick=\{onEdit\}/);
   assert.match(header, /onClick=\{onDownloadResume\}/);
   assert.match(header, /data\.resumeUrl \? \(/);
+  assert.match(header, /data\.profileIcon/);
+  assert.match(header, /data\.name/);
+  assert.match(header, /data\.email/);
+  assert.match(header, /<StudentRoleTag tag=\{data\.role\} \/>/);
+  assert.match(header, /data\.college/);
+  assert.match(header, /data\.location/);
+  assert.doesNotMatch(header, /data\.headline|data\.openToWorkMessage|primarySkills/);
   assert.doesNotMatch(header, /Camera|Change profile picture|type="file"|onAvatarFile/);
+  assert.match(page, /<SkillsCard skills=\{data\.skillsList\} \/>/);
   assert.match(banner, /onClick=\{handleComplete\}/);
   assert.match(banner, /triggerCompletionAction\(onComplete\)/);
   assert.match(banner, /getCompletionBannerState\(percentage, missingFields\)/);
@@ -41,6 +49,8 @@ test("profile page navigates edit, upload resume, and completion actions to /set
   assert.match(banner, /aria-hidden=\{!visible\}/);
   assert.match(banner, /visible \? "flex" : "hidden"/);
   assert.match(banner, /\{safePercentage\}% Profile Complete/);
+  assert.match(banner, /Missing: \{missingFields\.join\(", "\)\}/);
+  assert.doesNotMatch(banner, /Still needed:/);
   assert.doesNotMatch(banner, /profile-editor-dialog/);
 });
 
@@ -114,7 +124,7 @@ test("completion helper reports fields missing under the backend student policy"
     "Branch",
     "Graduation year",
     "At least one skill",
-    "PDF resume",
+    "Resume",
   ]);
 
   const missingOnlySkill = getMissingStudentProfileFields({
@@ -143,7 +153,7 @@ test("completion helper reports fields missing under the backend student policy"
     skills: [{ name: "JavaScript" }],
     resumeUrl: "/uploads/resumes/legacy-resume.docx",
   });
-  assert.deepEqual(missingNonPdfResume, ["PDF resume"]);
+  assert.deepEqual(missingNonPdfResume, ["Resume"]);
 
   // Projects, certifications, achievements, and optional profile fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl, interests) are not required for 100%
   const complete = getMissingStudentProfileFields({

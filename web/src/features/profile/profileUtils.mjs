@@ -59,7 +59,7 @@ export function getMissingStudentProfileFields(profile = {}) {
       (Array.isArray(profile.primarySkills) && profile.primarySkills.some(hasText)),
     "At least one skill"
   );
-  requireField(isPdfResumeCandidate(profile.resumeUrl), "PDF resume");
+  requireField(isPdfResumeCandidate(profile.resumeUrl), "Resume");
 
   return missing;
 }

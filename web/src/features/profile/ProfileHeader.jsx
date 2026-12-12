@@ -11,10 +11,6 @@ export default function ProfileHeader({
   onDownloadResume,
   downloadingResume = false,
 }) {
-  const primarySkills = (data.primarySkills || [])
-    .map((skill) => (typeof skill === "string" ? skill : skill?.name))
-    .filter(Boolean);
-
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
       <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
@@ -53,10 +49,6 @@ export default function ProfileHeader({
             <p className="mt-1 text-sm text-gray-600">{data.email}</p>
           )}
 
-          {data.headline && (
-            <p className="mt-2 text-sm text-gray-700">{data.headline}</p>
-          )}
-
           {data.college && (
             <p className="mt-1 text-sm text-gray-600">
               🎓 {data.college}
@@ -69,28 +61,9 @@ export default function ProfileHeader({
             </p>
           )}
 
-          {data.openToWorkMessage && (
-            <p className="mt-2 text-sm font-medium text-green-700">
-              {data.openToWorkMessage}
-            </p>
-          )}
-
           {data.role && (
             <div className="mt-3">
               <StudentRoleTag tag={data.role} />
-            </div>
-          )}
-
-          {primarySkills.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {primarySkills.slice(0, 5).map((skill, index) => (
-                <span
-                  key={`${skill}-${index}`}
-                  className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700"
-                >
-                  {skill}
-                </span>
-              ))}
             </div>
           )}
         </div>

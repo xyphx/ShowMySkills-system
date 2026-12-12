@@ -948,7 +948,7 @@ test('Full HTTP Express Round-Trip: PUT /api/auth/me -> DB -> GET /api/auth/me p
   storedUser.resumeUrl = '/uploads/resumes/legacy.docx';
   const legacyResumeReload = await userService.getCurrentUserById(storedUser._id);
   assert.equal(legacyResumeReload.completionPercentage, 75);
-  assert.deepEqual(getMissingStudentProfileFields(legacyResumeReload), ['PDF resume']);
+  assert.deepEqual(getMissingStudentProfileFields(legacyResumeReload), ['Resume']);
   storedUser.resumeUrl = '/uploads/resumes/student-resume.pdf';
 
   // Trying to modify or clear a verified graduation year must still fail with 403

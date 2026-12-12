@@ -1318,8 +1318,8 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
   );
   assert.equal(nonPdfResumeGate.canApply, false);
   assert.equal(nonPdfResumeGate.profileComplete, false);
-  assert.ok(nonPdfResumeGate.missingFields.includes('PDF resume'));
-  assert.match(nonPdfResumeGate.message, /PDF resume/);
+  assert.ok(nonPdfResumeGate.missingFields.includes('Resume'));
+  assert.match(nonPdfResumeGate.message, /Missing: Resume/);
 
   // 2. UI components render top notification banner, enabled Submit Application CTA, and portal blockers
   assert(detailClientSource.includes('data-testid="top-application-requirements-banner"'));
@@ -1441,7 +1441,7 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
   );
   assert.equal(resNonPdf.statusCode, 403);
   assert.equal(resNonPdf.body.code, 'PROFILE_INCOMPLETE');
-  assert.ok(resNonPdf.body.data.requirements.missingProfileFields.includes('PDF resume'));
+  assert.ok(resNonPdf.body.data.requirements.missingProfileFields.includes('Resume'));
   assert.equal(createCalls, 0);
 
   // Case E: Both approved verification AND 100% profile (with projects, certifications, achievements, bio, links, interests omitted)

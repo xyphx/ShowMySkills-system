@@ -35,7 +35,7 @@ export function getMissingStudentProfileFields(profile = {}) {
     hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText),
     'At least one skill'
   );
-  requireField(hasValidPdfResume(profile), 'PDF resume');
+  requireField(hasValidPdfResume(profile), 'Resume');
 
   return missing;
 }
