@@ -26,14 +26,14 @@ test("profile page navigates edit, upload resume, and completion actions to /set
   assert.match(page, /onEdit=\{goToProfileSettings\}/);
   assert.match(page, /onUploadResume=\{goToProfileSettings\}/);
   assert.match(page, /onDownloadResume=\{downloadResume\}/);
-  assert.match(page, /onAvatarFile=\{uploadAvatar\}/);
   assert.match(page, /onComplete=\{goToProfileSettings\}/);
   assert.doesNotMatch(page, /ProfileEditor/);
   assert.doesNotMatch(page, /editorOpen/);
+  assert.doesNotMatch(page, /uploadAvatar|onAvatarFile/);
   assert.match(header, /onClick=\{onEdit\}/);
   assert.match(header, /onClick=\{onDownloadResume\}/);
   assert.match(header, /data\.resumeUrl \? \(/);
-  assert.match(header, /onChange=\{\(event\) =>/);
+  assert.doesNotMatch(header, /Camera|Change profile picture|type="file"|onAvatarFile/);
   assert.match(banner, /onClick=\{handleComplete\}/);
   assert.match(banner, /triggerCompletionAction\(onComplete\)/);
   assert.match(banner, /getCompletionBannerState\(percentage, missingFields\)/);

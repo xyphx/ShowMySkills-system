@@ -1,8 +1,7 @@
 
 "use client";
 
-import { useRef } from "react";
-import { BadgeCheck, Pencil, Download, Camera, Upload } from "lucide-react";
+import { BadgeCheck, Pencil, Download, Upload } from "lucide-react";
 import StudentRoleTag from "@/components/StudentRoleTag";
 
 export default function ProfileHeader({
@@ -11,12 +10,7 @@ export default function ProfileHeader({
   onUploadResume,
   onDownloadResume,
   downloadingResume = false,
-  onAvatarFile,
-  uploadingAvatar = false,
-  avatarFeedback = "",
 }) {
-  const avatarInput = useRef(null);
-
   const primarySkills = (data.primarySkills || [])
     .map((skill) => (typeof skill === "string" ? skill : skill?.name))
     .filter(Boolean);
@@ -37,32 +31,6 @@ export default function ProfileHeader({
               {data.name?.charAt(0)?.toUpperCase() || "U"}
             </div>
           )}
-
-          <input
-            ref={avatarInput}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) onAvatarFile?.(file);
-              event.target.value = "";
-            }}
-          />
-
-          <button
-            type="button"
-            onClick={() => avatarInput.current?.click()}
-            disabled={uploadingAvatar}
-            aria-label="Change profile picture"
-            className="absolute bottom-0 right-0 rounded-full bg-blue-600 p-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {uploadingAvatar ? (
-              <span className="text-xs">...</span>
-            ) : (
-              <Camera size={16} />
-            )}
-          </button>
         </div>
 
         {/* Profile Information */}
@@ -124,12 +92,6 @@ export default function ProfileHeader({
                 </span>
               ))}
             </div>
-          )}
-
-          {avatarFeedback && (
-            <p className="mt-2 text-sm text-gray-600" role="status">
-              {avatarFeedback}
-            </p>
           )}
         </div>
 
