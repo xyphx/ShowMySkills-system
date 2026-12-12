@@ -47,6 +47,7 @@ import {
   buildProfileUpdatePayload,
   buildNotificationUpdatePayload,
   formatInterestsInput,
+  STUDENT_EXPERIENCE_LEVELS,
 } from "@/features/settings/roleSettingsConfig.mjs";
 import {
   DEFAULT_PHONE_COUNTRY_CODE,
@@ -1438,9 +1439,17 @@ export default function SettingsPage() {
                             className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white text-xs sm:text-sm text-gray-900 focus:outline-none focus:border-[#4B9C93]"
                           >
                             <option value="">Select level</option>
-                            <option value="Beginner">Beginner</option>
-                            <option value="Intermediate">Intermediate</option>
-                            <option value="Experienced">Experienced</option>
+                            {STUDENT_EXPERIENCE_LEVELS.map((level) => (
+                              <option key={level} value={level}>
+                                {level}
+                              </option>
+                            ))}
+                            {profile.experienceLevel &&
+                              !STUDENT_EXPERIENCE_LEVELS.includes(profile.experienceLevel) && (
+                                <option value={profile.experienceLevel}>
+                                  {profile.experienceLevel}
+                                </option>
+                              )}
                           </select>
                         </div>
                         <div className="sm:col-span-2">

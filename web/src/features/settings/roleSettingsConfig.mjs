@@ -10,6 +10,15 @@ export const SETTINGS_TAB_DEFS = [
   { id: "privacy", label: "Privacy" },
 ];
 
+export const STUDENT_EXPERIENCE_LEVELS = [
+  "Fresher",
+  "Freelancer",
+  "Personal Projects",
+  "Internship Experience",
+  "Entry-level",
+  "Experienced",
+];
+
 export function parseCommaSeparatedInterests(value) {
   if (Array.isArray(value)) {
     return value

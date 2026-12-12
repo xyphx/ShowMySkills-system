@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 
-import { User } from '../api/src/models/User.js';
+import { User, STUDENT_EXPERIENCE_LEVELS as SERVER_STUDENT_EXPERIENCE_LEVELS } from '../api/src/models/User.js';
+import { validateProfileUpdate } from '../api/src/validators/authValidator.js';
 import { userService } from '../api/src/services/userService.js';
 import { authController } from '../api/src/controllers/authController.js';
 import { userController } from '../api/src/controllers/userController.js';
@@ -15,6 +16,7 @@ import {
   buildNotificationUpdatePayload,
   parseCommaSeparatedInterests,
   formatInterestsInput,
+  STUDENT_EXPERIENCE_LEVELS,
 } from '../web/src/features/settings/roleSettingsConfig.mjs';
 import { sanitizeProfileUpdate } from '../api/src/utils/profileUpdateSanitizer.js';
 import { validateRoleSettingsPayload } from '../api/src/utils/roleSettingsPolicy.js';
@@ -571,4 +573,51 @@ test('Student Settings Interests: parses comma-separated values, trims whitespac
 
   assert.ok(settingsPageSource.includes('id="settings-student-interests"'));
   assert.ok(settingsPageSource.includes('formatInterestsInput(user.interests)'));
+});
+
+test('Student Experience Level: exposes student-relevant options, accepts them in validator & schema, and preserves legacy stored values', async () => {
+  assert.deepEqual(STUDENT_EXPERIENCE_LEVELS, SERVER_STUDENT_EXPERIENCE_LEVELS);
+  for (const option of [
+    'Fresher',
+    'Freelancer',
+    'Personal Projects',
+    'Internship Experience',
+    'Entry-level',
+    'Experienced',
+  ]) {
+    assert.ok(STUDENT_EXPERIENCE_LEVELS.includes(option), `Expected ${option} in STUDENT_EXPERIENCE_LEVELS`);
+  }
+  assert.equal(STUDENT_EXPERIENCE_LEVELS.includes('Beginner'), false);
+  assert.equal(STUDENT_EXPERIENCE_LEVELS.includes('Intermediate'), false);
+
+  // Settings UI renders STUDENT_EXPERIENCE_LEVELS and preserves legacy stored values
+  assert.ok(settingsPageSource.includes('STUDENT_EXPERIENCE_LEVELS.map'));
+  assert.ok(settingsPageSource.includes('!STUDENT_EXPERIENCE_LEVELS.includes(profile.experienceLevel)'));
+
+  // Validator + Mongoose schema accept new options and legacy values ('Beginner', 'Intermediate'), rejecting unknown
+  for (const validVal of ['Fresher', 'Personal Projects', 'Internship Experience', 'Entry-level', 'Experienced', 'Beginner', 'Intermediate', '']) {
+    let passed = false;
+    const res = createMockResponse();
+    validateProfileUpdate({ body: { name: 'Student', experienceLevel: validVal } }, res, () => {
+      passed = true;
+    });
+    assert.equal(passed, true, `validateProfileUpdate should accept "${validVal}"`);
+
+    const userDoc = new User({ name: 'Student', email: 'exp@uni.edu', password: 'hash', role: 'student', experienceLevel: validVal });
+    await userDoc.validate();
+  }
+
+  let rejected = false;
+  const badRes = {
+    statusCode: 200,
+    status(c) { this.statusCode = c; return this; },
+    json() { rejected = true; },
+  };
+  let nextCalled = false;
+  validateProfileUpdate({ body: { name: 'Student', experienceLevel: 'InvalidTier' } }, badRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(rejected, true);
+  assert.equal(badRes.statusCode, 400);
 });
