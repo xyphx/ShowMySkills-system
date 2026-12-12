@@ -22,12 +22,24 @@ import {
   LogOut,
   MonitorSmartphone,
   ExternalLink,
+  Upload,
+  Clock,
 } from "lucide-react";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import DashboardHeader from "@/components/DashboardHeader";
 import ProfileImageEditor from "@/components/ProfileImageEditor";
 import ResumeManager from "@/components/ResumeManager";
-import { authService, apiRequest, uploadService } from "@/services/apiClient";
+import {
+  authService,
+  apiRequest,
+  uploadService,
+  verificationService,
+} from "@/services/apiClient";
+import {
+  canStudentSubmitVerification,
+  getVerificationStatusMeta,
+  validateStudentIdFile,
+} from "@/features/verification/verificationUtils.mjs";
 import { getUserRole, useAuth } from "@/hooks/useAuth";
 import {
   getSettingsConfigForRole,
@@ -119,6 +131,18 @@ export default function SettingsPage() {
   const [avatarSuccess, setAvatarSuccess] = useState("");
   const avatarInput = useRef(null);
   const [avatarEditorFile, setAvatarEditorFile] = useState(null);
+
+  // Student identity verification state
+  const [verificationStatus, setVerificationStatus] = useState("not_submitted");
+  const [latestVerificationReq, setLatestVerificationReq] = useState(null);
+  const [hasExistingCollegeIdDoc, setHasExistingCollegeIdDoc] = useState(false);
+  const [graduationYearVerified, setGraduationYearVerified] = useState(false);
+  const [idCardFile, setIdCardFile] = useState(null);
+  const [idVerificationError, setIdVerificationError] = useState("");
+  const [idVerificationSuccess, setIdVerificationSuccess] = useState("");
+  const [submittingVerification, setSubmittingVerification] = useState(false);
+  const idCameraInputRef = useRef(null);
+  const idFileUploadInputRef = useRef(null);
 
   // Security form state
   const [passwords, setPasswords] = useState({
@@ -225,6 +249,23 @@ export default function SettingsPage() {
       if (user.privacyPreferences) {
         setPrivacy((prev) => ({ ...prev, ...user.privacyPreferences }));
       }
+      if (detectedRole === "student") {
+        setHasExistingCollegeIdDoc(Boolean(user.hasCollegeIdDocument));
+        setGraduationYearVerified(Boolean(user.graduationYearVerified));
+        setVerificationStatus(
+          user.studentVerificationStatus || (user.collegeIdVerified ? "approved" : "not_submitted")
+        );
+        verificationService
+          .getMyStatus()
+          .then((res) => {
+            if (!isMounted || !res?.success || !res.data) return;
+            setVerificationStatus(res.data.status || "not_submitted");
+            setLatestVerificationReq(res.data.latestRequest || null);
+            setHasExistingCollegeIdDoc(Boolean(res.data.hasCollegeIdDocument));
+            setGraduationYearVerified(Boolean(res.data.graduationYearVerified));
+          })
+          .catch(() => {});
+      }
     });
     return () => {
       isMounted = false;
@@ -240,6 +281,77 @@ export default function SettingsPage() {
       setActiveTab("profile");
     }
   }, [effectiveRole, activeTab, roleConfig.visibleTabs]);
+
+  const handleSelectVerificationFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setIdVerificationError("");
+    setIdVerificationSuccess("");
+    const validation = validateStudentIdFile(file);
+    if (!validation.valid) {
+      setIdVerificationError(validation.error);
+      setIdCardFile(null);
+      return;
+    }
+    setIdCardFile(file);
+  };
+
+  const handleSubmitStudentVerification = async () => {
+    setIdVerificationError("");
+    setIdVerificationSuccess("");
+
+    if (!canStudentSubmitVerification(verificationStatus, latestVerificationReq)) {
+      setIdVerificationError("Your verification request cannot be resubmitted in its current state.");
+      return;
+    }
+
+    if (!idCardFile && !latestVerificationReq?.hasDocument && !hasExistingCollegeIdDoc) {
+      setIdVerificationError("Take a photo or upload a scan of your student ID card first.");
+      return;
+    }
+
+    setSubmittingVerification(true);
+    try {
+      const formData = new FormData();
+      formData.append("type", "College ID Document");
+      formData.append("institution", (profile.college || "").trim());
+      formData.append("department", (profile.department || "").trim());
+      if (!graduationYearVerified && profile.gradYear) {
+        formData.append("graduationYear", String(profile.gradYear).trim());
+      }
+      if (idCardFile) {
+        formData.append("file", idCardFile);
+      }
+
+      const response = await verificationService.submit(formData);
+      if (!response?.success) {
+        throw new Error(response?.message || "Verification submission failed.");
+      }
+
+      setIdCardFile(null);
+      setIdVerificationSuccess("Student ID verification submitted for admin review.");
+      showBanner("Student ID verification submitted for admin review.");
+
+      const statusRes = await verificationService.getMyStatus().catch(() => null);
+      if (statusRes?.success && statusRes.data) {
+        setVerificationStatus(statusRes.data.status || "pending");
+        setLatestVerificationReq(statusRes.data.latestRequest || null);
+        setHasExistingCollegeIdDoc(Boolean(statusRes.data.hasCollegeIdDocument));
+        setGraduationYearVerified(Boolean(statusRes.data.graduationYearVerified));
+      } else {
+        setVerificationStatus("pending");
+      }
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("user-updated"));
+      }
+    } catch (err) {
+      setIdVerificationError(err?.message || "Could not submit verification request.");
+    } finally {
+      setSubmittingVerification(false);
+    }
+  };
 
   const handleAvatarChange = (e) => {
     const file = e.target.files?.[0];
@@ -1026,20 +1138,6 @@ export default function SettingsPage() {
                       </div>
                     </>
                   )}
-              <div className="pt-4 border-t border-gray-100 space-y-3">
-                <div>
-                  <h3 className="text-sm font-bold text-gray-900">Resume</h3>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Upload a PDF file up to 5 MB.
-                  </p>
-                </div>
-                <ResumeManager
-                  resumeUrl={profile.resumeUrl}
-                  onUploaded={(resumeUrl) =>
-                    setProfile((current) => ({ ...current, resumeUrl }))
-                  }
-                />
-              </div>
 
                   {/* STUDENT PROFILE FIELDS */}
                   {effectiveRole === "student" && (
@@ -1204,6 +1302,164 @@ export default function SettingsPage() {
                           />
                         </div>
                       </div>
+
+                      {(() => {
+                        const statusMeta = getVerificationStatusMeta(verificationStatus);
+                        const canSubmitVerification = canStudentSubmitVerification(
+                          verificationStatus,
+                          latestVerificationReq
+                        );
+                        const statusToneMap = {
+                          emerald: "bg-emerald-50 text-emerald-700 border-emerald-200",
+                          amber: "bg-amber-50 text-amber-800 border-amber-200",
+                          orange: "bg-orange-50 text-orange-800 border-orange-200",
+                          rose: "bg-rose-50 text-rose-700 border-rose-200",
+                          slate: "bg-slate-100 text-slate-700 border-slate-200",
+                        };
+                        const pillClasses =
+                          statusToneMap[statusMeta.tone] || statusToneMap.slate;
+
+                        return (
+                          <div
+                            data-testid="settings-student-verification"
+                            className="pt-4 border-t border-gray-100 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <ShieldCheck className="w-4 h-4 text-[#4B9C93]" />
+                                  <h3 className="text-sm font-bold text-gray-900">
+                                    Verify Student Profile
+                                  </h3>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${pillClasses}`}
+                                  >
+                                    {verificationStatus === "pending" && (
+                                      <Clock className="w-3 h-3" />
+                                    )}
+                                    {verificationStatus === "approved" && (
+                                      <CheckCircle2 className="w-3 h-3" />
+                                    )}
+                                    {statusMeta.label}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-gray-500 mt-1">
+                                  {statusMeta.description}
+                                </p>
+                              </div>
+                              <Link
+                                href="/verification"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
+                              >
+                                <span>Open Verification Centre</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </Link>
+                            </div>
+
+                            {latestVerificationReq?.changesRequested &&
+                              verificationStatus !== "approved" && (
+                                <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                                  Requested changes: {latestVerificationReq.changesRequested}
+                                </p>
+                              )}
+
+                            {latestVerificationReq?.holdReason &&
+                              verificationStatus === "on_hold" && (
+                                <p className="text-xs text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2">
+                                  On hold note: {latestVerificationReq.holdReason}
+                                </p>
+                              )}
+
+                            {canSubmitVerification && (
+                              <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 space-y-3">
+                                <input
+                                  ref={idCameraInputRef}
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp"
+                                  capture="environment"
+                                  onChange={handleSelectVerificationFile}
+                                  className="hidden"
+                                  aria-label="Capture student ID card photo with camera"
+                                />
+                                <input
+                                  ref={idFileUploadInputRef}
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                                  onChange={handleSelectVerificationFile}
+                                  className="hidden"
+                                  aria-label="Upload student ID card image or PDF"
+                                />
+
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => idCameraInputRef.current?.click()}
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-800 hover:bg-gray-100 cursor-pointer"
+                                  >
+                                    <Camera className="w-3.5 h-3.5 text-[#4B9C93]" />
+                                    <span>Take ID Photo (Camera)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => idFileUploadInputRef.current?.click()}
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-800 hover:bg-gray-100 cursor-pointer"
+                                  >
+                                    <Upload className="w-3.5 h-3.5 text-[#4B9C93]" />
+                                    <span>Upload ID File</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={handleSubmitStudentVerification}
+                                    disabled={
+                                      submittingVerification ||
+                                      (!idCardFile &&
+                                        !latestVerificationReq?.hasDocument &&
+                                        !hasExistingCollegeIdDoc)
+                                    }
+                                    className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#4B9C93] hover:bg-[#3d867e] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    {submittingVerification ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <ShieldCheck className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {submittingVerification
+                                        ? "Submitting..."
+                                        : verificationStatus === "rejected"
+                                          ? "Resubmit ID"
+                                          : "Submit Verification"}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                <p className="text-[11px] text-gray-500">
+                                  {idCardFile
+                                    ? `Selected: ${idCardFile.name}`
+                                    : hasExistingCollegeIdDoc || latestVerificationReq?.hasDocument
+                                      ? "An ID card scan is already attached to your account, or you can attach a new photo/PDF (JPG, PNG, WebP, or PDF up to 5 MB)."
+                                      : "Accepted formats: JPG, PNG, WebP, or PDF up to 5 MB."}
+                                </p>
+
+                                {idVerificationError && (
+                                  <p className="text-xs font-medium text-rose-700 flex items-center gap-1.5">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{idVerificationError}</span>
+                                  </p>
+                                )}
+
+                                {idVerificationSuccess && (
+                                  <p className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
+                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{idVerificationSuccess}</span>
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
 

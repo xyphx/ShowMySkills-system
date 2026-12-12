@@ -779,3 +779,34 @@ test('Controller Integration: submit upload, resubmission guard, FIFO getVerific
   assert.equal(expiredApplyRes.statusCode, 403);
   assert.equal(expiredApplyRes.body.code, 'GRADUATION_EXPIRED');
 });
+
+test('Student Settings Layout: single Resume section after Bio & Career Statement and reachable verification with camera/upload choices', async () => {
+  const settingsSource = await fs.readFile(
+    new URL('../web/src/app/settings/page.jsx', import.meta.url),
+    'utf-8'
+  );
+
+  // Only one ResumeManager instance in Settings, strictly inside student role block after Bio & Career Statement
+  const resumeMatches = settingsSource.match(/<ResumeManager/g) || [];
+  assert.equal(resumeMatches.length, 1);
+
+  const studentSectionStart = settingsSource.indexOf('effectiveRole === "student"');
+  const bioPos = settingsSource.indexOf('Bio & Career Statement', studentSectionStart);
+  const resumePos = settingsSource.indexOf('<ResumeManager', studentSectionStart);
+  assert(studentSectionStart !== -1);
+  assert(bioPos > studentSectionStart);
+  assert(resumePos > bioPos, 'Resume upload section must appear after Bio & Career Statement');
+
+  // Verification option reachable inside student Settings with camera + upload choices and link to /verification
+  const verificationSectionPos = settingsSource.indexOf('data-testid="settings-student-verification"');
+  assert(verificationSectionPos > studentSectionStart);
+  const verificationSection = settingsSource.slice(verificationSectionPos, verificationSectionPos + 6500);
+  assert(verificationSection.includes('href="/verification"'));
+  assert(verificationSection.includes('capture="environment"'));
+  assert(verificationSection.includes('Take ID Photo (Camera)'));
+  assert(verificationSection.includes('Upload ID File'));
+  assert(settingsSource.includes('validateStudentIdFile'));
+  assert(verificationSection.includes('handleSubmitStudentVerification'));
+  // Must not render a nested <form> inside the outer Settings profile <form>
+  assert(!verificationSection.includes('<form'));
+});
