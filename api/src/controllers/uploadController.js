@@ -303,8 +303,25 @@ export const uploadController = {
               },
             });
           } else {
-            await User.findByIdAndUpdate(req.user.id, {
-              $set: { resumeUrl: fileUrl },
+            const updated = await User.findByIdAndUpdate(
+              req.user.id,
+              { $set: { resumeUrl: fileUrl } },
+              { new: true }
+            );
+            const completionPercentage = await syncUploadCompletion(req.user.id, updated);
+            return res.status(201).json({
+              success: true,
+              message: 'Resume uploaded successfully',
+              data: {
+                url: fileUrl,
+                resumeUrl: fileUrl,
+                fileId: null,
+                filename: req.file.filename,
+                originalName,
+                size: req.file.size,
+                scope,
+                ...(completionPercentage !== undefined ? { completionPercentage } : {}),
+              },
             });
           }
         }
@@ -313,6 +330,7 @@ export const uploadController = {
           message: 'Resume uploaded successfully',
           data: {
             url: fileUrl,
+            resumeUrl: fileUrl,
             fileId: null,
             filename: req.file.filename,
             originalName,

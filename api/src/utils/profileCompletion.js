@@ -1,7 +1,10 @@
+import { isPdfResumeCandidate } from './applicationQuestions.js';
+
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 const hasItems = (value, predicate = (item) => Boolean(item)) =>
   Array.isArray(value) && value.some(predicate);
 const hasNamedItem = (value, field) => hasItems(value, (item) => hasText(item?.[field]));
+const hasValidPdfResume = (profile = {}) => isPdfResumeCandidate(profile.resumeUrl);
 
 const weightedCompletion = (criteria) => {
   const total = criteria.reduce((score, [weight, complete]) => score + (complete ? weight : 0), 0);
@@ -10,8 +13,9 @@ const weightedCompletion = (criteria) => {
 
 /**
  * Return student profile criteria labels that are currently missing for 100% completion.
- * Optional fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl, interests)
- * do not prevent a student from reaching 100%.
+ * Optional fields (projects, certifications, achievements, bio, openToWorkMessage,
+ * portfolioUrl, githubUrl, linkedinUrl, interests) do not prevent a student from reaching 100%.
+ * At least one skill and a valid PDF resume are required.
  */
 export function getMissingStudentProfileFields(profile = {}) {
   const missing = [];
@@ -31,12 +35,7 @@ export function getMissingStudentProfileFields(profile = {}) {
     hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText),
     'At least one skill'
   );
-  requireField(hasNamedItem(profile.projects, 'title'), 'At least one project');
-  requireField(hasText(profile.resumeUrl), 'Resume');
-  requireField(
-    hasNamedItem(profile.certifications, 'name') || hasNamedItem(profile.achievements, 'achievement'),
-    'Certification or achievement'
-  );
+  requireField(hasValidPdfResume(profile), 'PDF resume');
 
   return missing;
 }
@@ -92,9 +91,7 @@ export const calculateProfileCompletion = (profile = {}) => {
     [5, hasText(profile.course)],
     [5, hasText(profile.branch)],
     [5, Number(profile.graduationYear) > 0],
-    [15, hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText)],
-    [10, hasNamedItem(profile.projects, 'title')],
-    [15, hasText(profile.resumeUrl)],
-    [5, hasNamedItem(profile.certifications, 'name') || hasNamedItem(profile.achievements, 'achievement')],
+    [20, hasNamedItem(profile.skills, 'name') || hasItems(profile.primarySkills, hasText)],
+    [25, hasValidPdfResume(profile)],
   ]);
 };
