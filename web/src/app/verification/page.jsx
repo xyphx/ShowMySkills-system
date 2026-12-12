@@ -56,10 +56,10 @@ export default function VerificationPage() {
   const [previewDoc, setPreviewDoc] = useState(null); // { url, mimeType, label, docName }
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [replaceIndex, setReplaceIndex] = useState(null);
+  const [uploadModalStep, setUploadModalStep] = useState(null);
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
-  const backImageInputRef = useRef(null);
-  const replaceInputRef = useRef(null);
+  const pdfInputRef = useRef(null);
 
   const loadVerificationState = useCallback(async () => {
     const [currentUser, verStatusRes] = await Promise.all([
@@ -168,7 +168,39 @@ export default function VerificationPage() {
     const incoming = Array.from(fileList || []).filter(Boolean);
     if (incoming.length === 0) return;
 
+    if (incoming.some((file) => file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf"))) {
+      if (replaceIndex === 1) {
+        setError("A PDF should contain both sides. Choose an image file to add only the back side.");
+        return;
+      }
+      const mergedPdf = mergeStudentIdFileSelection(selectedFiles, incoming, { replaceAll: true });
+      if (!mergedPdf.valid) {
+        setError(mergedPdf.error);
+        return;
+      }
+      setSelectedFiles(mergedPdf.files);
+      setUploadModalStep(null);
+      setReplaceIndex(null);
+      return;
+    }
+
     const merged = mergeStudentIdFileSelection(selectedFiles, incoming, {
+      targetIndex: replaceIndex ?? 0,
+      imagesOnly: true,
+    });
+    if (!merged.valid) {
+      setError(merged.error);
+      return;
+    }
+    setSelectedFiles(merged.files);
+    setUploadModalStep(merged.files.length === 1 ? "back" : null);
+    setReplaceIndex(null);
+  };
+
+  const handleChoosePdf = (file) => {
+    setError("");
+    if (!file) return;
+    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
       replaceAll: true,
     });
     if (!merged.valid) {
@@ -176,6 +208,8 @@ export default function VerificationPage() {
       return;
     }
     setSelectedFiles(merged.files);
+    setUploadModalStep(null);
+    setReplaceIndex(null);
   };
 
   const handleCameraCapture = (file) => {
@@ -183,8 +217,7 @@ export default function VerificationPage() {
     if (!file) return;
 
     const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
-      targetIndex: selectedFiles.length === 0 ? 0 : null,
-      replaceAll: selectionSummary.mode === "pdf",
+      targetIndex: replaceIndex ?? 0,
       imagesOnly: true,
     });
     if (!merged.valid) {
@@ -192,38 +225,26 @@ export default function VerificationPage() {
       return;
     }
     setSelectedFiles(merged.files);
-  };
-
-  const handleAddBackImage = (file) => {
-    setError("");
-    if (!file) return;
-
-    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
-      targetIndex: 1,
-      imagesOnly: true,
-    });
-    if (!merged.valid) {
-      setError(merged.error);
-      return;
-    }
-    setSelectedFiles(merged.files);
-  };
-
-  const handleReplaceSlot = (file) => {
-    setError("");
-    const idx = replaceIndex;
+    setUploadModalStep(merged.files.length === 1 ? "back" : null);
     setReplaceIndex(null);
-    if (!file || idx === null) return;
+  };
 
-    const merged = mergeStudentIdFileSelection(selectedFiles, [file], {
-      targetIndex: idx,
-      imagesOnly: selectedFiles.length > 1,
-    });
-    if (!merged.valid) {
-      setError(merged.error);
-      return;
-    }
-    setSelectedFiles(merged.files);
+  const openUploadModal = (side = "front", index = null) => {
+    setError("");
+    setReplaceIndex(index ?? (side === "back" ? 1 : null));
+    setUploadModalStep("source");
+  };
+
+  const startCameraCapture = (side, index = null) => {
+    setReplaceIndex(index ?? (side === "back" ? 1 : 0));
+    setUploadModalStep(null);
+    window.setTimeout(() => cameraInputRef.current?.click(), 0);
+  };
+
+  const startFileSelection = (side = "front", index = null) => {
+    setReplaceIndex(index ?? (side === "back" ? 1 : 0));
+    setUploadModalStep(null);
+    window.setTimeout(() => fileInputRef.current?.click(), 0);
   };
 
   const handleRemoveSelectedFile = (indexToRemove) => {
@@ -608,17 +629,16 @@ export default function VerificationPage() {
                       </div>
 
                       <div className="space-y-3">
-                        <label htmlFor="student-id-upload-input" className="block text-xs font-semibold text-gray-700">
+                        <p className="block text-xs font-semibold text-gray-700">
                           Student ID Card — 1 PDF (both sides) or up to 2 images (JPG, PNG, WebP), max 5 MB each
-                        </label>
+                        </p>
 
                         <input
                           ref={fileInputRef}
                           id="student-id-upload-input"
                           data-testid="student-id-upload-input"
                           type="file"
-                          multiple
-                          accept="image/jpeg,image/png,image/webp,application/pdf"
+                          accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
                           onChange={(e) => {
                             handleChooseFiles(e.target.files);
                             e.target.value = "";
@@ -639,63 +659,45 @@ export default function VerificationPage() {
                           className="sr-only"
                         />
                         <input
-                          ref={backImageInputRef}
-                          id="student-id-back-input"
-                          data-testid="student-id-back-input"
+                          ref={pdfInputRef}
+                          id="student-id-pdf-input"
+                          data-testid="student-id-pdf-input"
                           type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          accept="application/pdf,.pdf"
                           onChange={(e) => {
-                            handleAddBackImage(e.target.files?.[0] || null);
-                            e.target.value = "";
-                          }}
-                          className="sr-only"
-                        />
-                        <input
-                          ref={replaceInputRef}
-                          id="student-id-replace-input"
-                          type="file"
-                          accept={
-                            selectedFiles.length > 1
-                              ? "image/jpeg,image/png,image/webp"
-                              : "image/jpeg,image/png,image/webp,application/pdf"
-                          }
-                          onChange={(e) => {
-                            handleReplaceSlot(e.target.files?.[0] || null);
+                            handleChoosePdf(e.target.files?.[0] || null);
                             e.target.value = "";
                           }}
                           className="sr-only"
                         />
 
                         <div className="rounded-2xl border-2 border-dashed border-gray-200 bg-gray-50/70 p-4 space-y-3">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => fileInputRef.current?.click()}
-                              className="inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0 shadow-2xs"
-                            >
-                              <Upload className="w-4 h-4 text-[#4B9C93]" />
-                              <span>Choose files</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => cameraInputRef.current?.click()}
-                              className="inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0 shadow-2xs"
-                            >
-                              <Camera className="w-4 h-4 text-[#4B9C93]" />
-                              <span>Open camera</span>
-                            </button>
-
-                            {selectedFiles.length === 1 && selectionSummary.mode === "images" && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
+                            <div>
+                              <p className="text-sm font-semibold text-gray-800">Student ID</p>
+                              <p className="mt-0.5 text-xs text-gray-500">
+                                Upload a PDF or clear image. Add a second image for the back if needed.
+                              </p>
+                            </div>
+                            {selectedFiles.length === 0 ? (
                               <button
                                 type="button"
-                                onClick={() => backImageInputRef.current?.click()}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E6F7F3] border border-[#4B9C93]/30 px-3.5 py-2 text-xs font-semibold text-[#0F4C45] hover:bg-[#d3f2ea] cursor-pointer shrink-0"
+                                data-testid="upload-id"
+                                onClick={openUploadModal}
+                                className="inline-flex items-center gap-2 rounded-lg bg-[#4B9C93] px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#3d867e] cursor-pointer"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add back of ID (Optional)</span>
+                                <Upload className="w-4 h-4" /> Upload ID
                               </button>
-                            )}
+                            ) : selectionSummary.mode === "images" && selectedFiles.length === 1 ? (
+                              <button
+                                type="button"
+                                data-testid="add-back-id"
+                                onClick={() => setUploadModalStep("back")}
+                                className="inline-flex items-center gap-2 rounded-lg border border-[#4B9C93]/30 bg-[#E6F7F3] px-3 py-2.5 text-xs font-semibold text-[#0F4C45] hover:bg-[#d3f2ea] cursor-pointer"
+                              >
+                                <Plus className="w-4 h-4" /> Add back of ID (Optional)
+                              </button>
+                            ) : null}
                           </div>
 
                           {selectedPreviews.length > 0 ? (
@@ -714,8 +716,11 @@ export default function VerificationPage() {
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setReplaceIndex(idx);
-                                          replaceInputRef.current?.click();
+                                          if (item.isPdf) {
+                                            pdfInputRef.current?.click();
+                                          } else {
+                                            openUploadModal(item.side, idx);
+                                          }
                                         }}
                                         aria-label={`Replace ${item.label}`}
                                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-gray-200 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
@@ -765,12 +770,89 @@ export default function VerificationPage() {
                           ) : (
                             <p className="text-xs text-gray-500">
                               {latestRequest?.hasDocument
-                                ? "Leave blank to keep your existing uploaded ID document, or upload 1 PDF or 1–2 ID images."
-                                : "No files selected yet. Attach 1 PDF containing both sides, or 1–2 separate images (back side is optional)."}
+                                ? "Leave blank to keep your existing ID document, or replace it with a PDF or ID photo."
+                                : "No ID selected. Upload one PDF showing both sides, or one or two separate ID photos."}
                             </p>
                           )}
                         </div>
                       </div>
+
+                      {uploadModalStep && (
+                        <div
+                          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[2px]"
+                          onMouseDown={(event) => {
+                            if (event.target === event.currentTarget) setUploadModalStep(null);
+                          }}
+                        >
+                          <section
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="student-id-upload-dialog-title"
+                            className="relative w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl"
+                          >
+                            <button
+                              type="button"
+                              aria-label="Close ID upload options"
+                              onClick={() => setUploadModalStep(null)}
+                              className="absolute right-3 top-3 rounded-full p-2 text-gray-500 hover:bg-gray-100"
+                            >
+                              <XCircle className="h-5 w-5" />
+                            </button>
+                            <h3 id="student-id-upload-dialog-title" className="pr-8 text-lg font-bold text-gray-900">
+                              {uploadModalStep === "source" ? "Upload your student ID" : "Add the back of your ID?"}
+                            </h3>
+                            <p className="mt-2 text-sm leading-6 text-gray-600">
+                              {uploadModalStep === "source"
+                                ? "Choose a PDF showing both sides, an ID image, or take a photo with your camera."
+                                : "If your student ID has a back side, you can add it now. This is optional."}
+                            </p>
+                            <div className="mt-5 grid gap-2">
+                              {uploadModalStep === "source" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => startFileSelection(replaceIndex === 1 ? "back" : "front", replaceIndex)}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 px-4 py-3 text-sm font-semibold text-gray-800 hover:bg-gray-50"
+                                  >
+                                    <Upload className="h-4 w-4 text-[#4B9C93]" /> Upload file
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => startCameraCapture(replaceIndex === 1 ? "back" : "front", replaceIndex)}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#4B9C93] px-4 py-3 text-sm font-semibold text-white hover:bg-[#3d867e]"
+                                  >
+                                    <Camera className="h-4 w-4" /> Use camera
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => startFileSelection("back", 1)}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 px-4 py-3 text-sm font-semibold text-gray-800 hover:bg-gray-50"
+                                  >
+                                    <Upload className="h-4 w-4 text-[#4B9C93]" /> Upload back image
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => startCameraCapture("back", 1)}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#4B9C93] px-4 py-3 text-sm font-semibold text-white hover:bg-[#3d867e]"
+                                  >
+                                    <Camera className="h-4 w-4" /> Take photo of back
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setUploadModalStep(null)}
+                                    className="rounded-xl px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50"
+                                  >
+                                    No back / Continue
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </section>
+                        </div>
+                      )}
 
                       <div className="flex justify-end pt-2">
                         <button
