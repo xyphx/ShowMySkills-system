@@ -83,7 +83,8 @@ export const authController = {
     try {
       const newUser = await userService.createUser({
         ...req.body,
-        collegeIdDocument: req.file ? req.file.path : null,
+        collegeIdDocument: null,
+        collegeIdFile: req.file || null,
       });
       res.status(201).json({ success: true, data: newUser });
     } catch (error) {

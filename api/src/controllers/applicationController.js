@@ -9,6 +9,7 @@ import {
   validateAndSnapshotSubmission,
   validateStudentResumeAccess,
 } from '../utils/applicationQuestions.js';
+import { evaluateStudentEligibility } from '../utils/studentVerificationPolicy.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -48,6 +49,22 @@ export const applicationController = {
           success: false,
           message: 'Forbidden: Only student accounts can apply to internships.',
         });
+      }
+
+      const hasVerificationMetadata =
+        student.collegeIdVerified !== undefined ||
+        student.studentVerificationStatus !== undefined ||
+        student.graduationYearVerified !== undefined;
+      if (hasVerificationMetadata) {
+        const eligibility = evaluateStudentEligibility(student);
+        if (!eligibility.canApply) {
+          return res.status(403).json({
+            success: false,
+            code: eligibility.blockCode || 'VERIFICATION_REQUIRED',
+            message: eligibility.blockMessage,
+            data: { eligibility },
+          });
+        }
       }
 
       if (internship.status && internship.status !== 'active') {

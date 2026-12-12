@@ -111,6 +111,14 @@ app.use(
   })
 );
 
+// Student identity documents must NEVER be exposed through public static routes
+app.use('/uploads/college-ids', authMiddleware, (req, res) => {
+  res.status(403).json({
+    success: false,
+    message: 'Access denied: identity verification documents are private.',
+  });
+});
+
 // Sensitive upload directories require authentication
 const protectSensitiveUploads = (req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -118,7 +126,7 @@ const protectSensitiveUploads = (req, res, next) => {
 };
 
 app.use(
-  ['/uploads/college-ids', '/uploads/chat-attachments', '/uploads/admin-photos'],
+  ['/uploads/chat-attachments', '/uploads/admin-photos'],
   authMiddleware,
   protectSensitiveUploads
 );

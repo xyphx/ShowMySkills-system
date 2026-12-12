@@ -38,6 +38,7 @@ export default function InternshipCard({
   isTopCard = false,
   indexOffset = 0,
   onSwipe,
+  onOpenDetails,
   swipeDirection = null,
 }) {
   const {
@@ -266,9 +267,12 @@ export default function InternshipCard({
   const router = useRouter();
 
   const handleOpenDetails = () => {
-    if (isTopCard && internship?.id) {
-      router.push(`/internships/details?id=${encodeURIComponent(internship.id)}`);
+    if (!isTopCard || !internship?.id) return;
+    if (typeof onOpenDetails === "function") {
+      onOpenDetails(internship);
+      return;
     }
+    router.push(`/internships/details?id=${encodeURIComponent(internship.id)}`);
   };
 
   return (

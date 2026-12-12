@@ -15,17 +15,21 @@ import {
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
-test("profile page wires edit, authenticated download, avatar upload, and completion actions", async () => {
+test("profile page navigates edit, upload resume, and completion actions to /settings without popup editor", async () => {
   const page = await read("../web/src/app/profile/page.jsx");
   const header = await read("../web/src/features/profile/ProfileHeader.jsx");
   const banner = await read("../web/src/features/profile/CompletionBanner.jsx");
-  const editor = await read("../web/src/features/profile/ProfileEditor.jsx");
 
-  assert.match(page, /onEdit=\{openProfileEditor\}/);
+  assert.match(page, /useRouter/);
+  assert.match(page, /router\.push\("\/settings"\)/);
+  assert.match(page, /const goToProfileSettings = useCallback\(\(\) =>/);
+  assert.match(page, /onEdit=\{goToProfileSettings\}/);
+  assert.match(page, /onUploadResume=\{goToProfileSettings\}/);
   assert.match(page, /onDownloadResume=\{downloadResume\}/);
   assert.match(page, /onAvatarFile=\{uploadAvatar\}/);
-  assert.match(page, /const openProfileEditor = useCallback\(\(\) =>/);
-  assert.match(page, /onComplete=\{openProfileEditor\}/);
+  assert.match(page, /onComplete=\{goToProfileSettings\}/);
+  assert.doesNotMatch(page, /ProfileEditor/);
+  assert.doesNotMatch(page, /editorOpen/);
   assert.match(header, /onClick=\{onEdit\}/);
   assert.match(header, /onClick=\{onDownloadResume\}/);
   assert.match(header, /data\.resumeUrl \? \(/);
@@ -37,11 +41,7 @@ test("profile page wires edit, authenticated download, avatar upload, and comple
   assert.match(banner, /aria-hidden=\{!visible\}/);
   assert.match(banner, /visible \? "flex" : "hidden"/);
   assert.match(banner, /\{safePercentage\}% Profile Complete/);
-  assert.match(editor, /onSubmit=\{handleSubmit\}/);
-  assert.match(editor, /await onSaved\(payload\)/);
-  assert.match(editor, /await uploadService\.uploadResume\(file\)/);
-  assert.match(editor, /window\.confirm\("Discard your unsaved profile changes\?/);
-  assert.match(page, /setData\(formatProfileData\(response\.data\)\)/);
+  assert.doesNotMatch(banner, /profile-editor-dialog/);
 });
 
 test("student Settings camera opens avatar picker and saves the returned profile icon", async () => {
@@ -89,16 +89,16 @@ test("completion banner is hidden at 100 percent even if missing fields are repo
   assert.deepEqual(getCompletionBannerState(99, ["Resume"]), { percentage: 99, visible: true });
 });
 
-test("clicking the completion action invokes the editor-opening callback", async () => {
+test("clicking the completion action invokes the settings-navigation callback", async () => {
   const page = await read("../web/src/app/profile/page.jsx");
   const banner = await read("../web/src/features/profile/CompletionBanner.jsx");
-  let editorOpen = false;
-  const openProfileEditor = () => { editorOpen = true; };
+  let navigatedToSettings = false;
+  const goToProfileSettings = () => { navigatedToSettings = true; };
 
-  triggerCompletionAction(openProfileEditor);
+  triggerCompletionAction(goToProfileSettings);
 
-  assert.equal(editorOpen, true);
-  assert.match(page, /onComplete=\{openProfileEditor\}/);
+  assert.equal(navigatedToSettings, true);
+  assert.match(page, /onComplete=\{goToProfileSettings\}/);
   assert.match(banner, /onClick=\{handleComplete\}/);
 });
 
@@ -219,18 +219,57 @@ test("student profile phone helpers default to +91, sort countries alphabeticall
   assert.match(tooShort.error, /7 to 15 digits/i);
 });
 
-test("student profile editor and settings render responsive country selector label and inline phone validation", async () => {
-  const editor = await read("../web/src/features/profile/ProfileEditor.jsx");
+test("student settings renders responsive country selector label and inline phone validation", async () => {
   const settings = await read("../web/src/app/settings/page.jsx");
 
-  for (const source of [editor, settings]) {
-    assert.match(source, /parseProfilePhone/);
-    assert.match(source, /validateAndFormatProfilePhone/);
-    assert.match(source, /flex flex-col min-\[420px\]:flex-row min-\[420px\]:items-center gap-2/);
-    assert.match(source, /aria-label="Country calling code"/);
-    assert.match(source, /<option value="">Select country<\/option>/);
-    assert.match(source, /PHONE_COUNTRY_CODES\.map/);
-    assert.match(source, /min-w-0 min-\[420px\]:flex-1/);
-    assert.match(source, /role="alert"/);
+  assert.match(settings, /parseProfilePhone/);
+  assert.match(settings, /validateAndFormatProfilePhone/);
+  assert.match(settings, /flex flex-col min-\[420px\]:flex-row min-\[420px\]:items-center gap-2/);
+  assert.match(settings, /aria-label="Country calling code"/);
+  assert.match(settings, /<option value="">Select country<\/option>/);
+  assert.match(settings, /PHONE_COUNTRY_CODES\.map/);
+  assert.match(settings, /min-w-0 min-\[420px\]:flex-1/);
+  assert.match(settings, /role="alert"/);
+});
+
+test("student Settings Profile Info includes all editable student fields with read-only email, locked graduation year, and single Resume control", async () => {
+  const settings = await read("../web/src/app/settings/page.jsx");
+  const studentStart = settings.indexOf("{/* STUDENT PROFILE FIELDS */}");
+  assert.notEqual(studentStart, -1);
+  const studentBlock = settings.slice(studentStart);
+
+  for (const needle of [
+    'id="settings-student-name"',
+    'id="settings-student-headline"',
+    'id="settings-student-email"',
+    "readOnly",
+    'id="settings-student-country-code"',
+    'id="settings-student-phone"',
+    'id="settings-student-location"',
+    'id="settings-student-college"',
+    'id="settings-student-course"',
+    'id="settings-student-branch"',
+    'id="settings-student-grad-year"',
+    "disabled={graduationYearVerified}",
+    "readOnly={graduationYearVerified}",
+    "Admin-verified graduation year is locked and cannot be edited.",
+    'id="settings-student-experience-level"',
+    'id="settings-student-open-to-work"',
+    'id="settings-student-portfolio"',
+    'id="settings-student-github"',
+    'id="settings-student-linkedin"',
+    'id="settings-student-bio"',
+    "Bio & Career Statement",
+    "<ResumeManager",
+    "Add skill",
+    "Add project",
+    "Add certification",
+    "Add achievement",
+    'graduationYearLocked: graduationYearVerified',
+  ]) {
+    assert.ok(studentBlock.includes(needle) || settings.includes(needle), `Missing ${needle} in student Settings`);
   }
+
+  const resumeCount = (settings.match(/<ResumeManager/g) || []).length;
+  assert.equal(resumeCount, 1, "Settings should render exactly one Resume upload control");
 });

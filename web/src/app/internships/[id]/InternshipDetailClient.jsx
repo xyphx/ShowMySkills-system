@@ -19,6 +19,9 @@ import {
   Bookmark,
   AlertCircle,
   FileText,
+  Lock,
+  LogIn,
+  ShieldCheck,
 } from "lucide-react";
 
 import DashboardSidebar from "@/components/DashboardSidebar";
@@ -35,6 +38,7 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
   const [internship, setInternship] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [accessGate, setAccessGate] = useState(null);
   const [alreadyApplied, setAlreadyApplied] = useState(false);
   const [applicationStatus, setApplicationStatus] = useState(null);
   const [showApplyModal, setShowApplyModal] = useState(false);
@@ -56,19 +60,31 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
     let isMounted = true;
     setLoading(true);
     setError(null);
+    setAccessGate(null);
     setAlreadyApplied(false);
     setApplicationStatus(null);
     setIsBookmarked(false);
 
+    const token = tokenStorage.getAccessToken();
+    if (!token) {
+      setLoading(false);
+      setAccessGate({
+        code: "LOGIN_REQUIRED",
+        message: "Please log in to view complete internship details and application requirements.",
+      });
+      return () => {
+        isMounted = false;
+      };
+    }
+
     Promise.all([
-      internshipService.getById(internshipId).catch(() => null),
+      internshipService.getByIdStrict(internshipId),
       applicationService.getMyApplications().catch(() => []),
-      tokenStorage.getAccessToken()
-        ? apiRequest("/internship-actions/my-actions").catch(() => null)
-        : null,
+      apiRequest("/internship-actions/my-actions").catch(() => null),
     ])
-      .then(([internshipData, myApps, actions]) => {
+      .then(([detailRes, myApps, actions]) => {
         if (!isMounted) return;
+        const internshipData = detailRes?.data || detailRes;
         setIsBookmarked(Boolean(actions?.data?.some((action) =>
           action.saved && String(action.internship?._id || action.internship) === String(internshipId)
         )));
@@ -99,7 +115,19 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
       })
       .catch((err) => {
         if (!isMounted) return;
-        setError(err.message || "Failed to load internship details.");
+        if (err?.status === 401 || err?.data?.code === "LOGIN_REQUIRED") {
+          setAccessGate({
+            code: "LOGIN_REQUIRED",
+            message: err?.message || "Please log in to view internship details.",
+          });
+        } else if (err?.status === 403 && err?.data?.code) {
+          setAccessGate({
+            code: err.data.code,
+            message: err.message || "Approved student verification is required to view internship details.",
+          });
+        } else {
+          setError(err.message || "Failed to load internship details.");
+        }
         setLoading(false);
       });
 
@@ -207,8 +235,71 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
             </div>
           )}
 
+          {/* Access Gate: Guest Login Required, Student Verification Required, or Graduation Expired */}
+          {!loading && accessGate && (
+            <div
+              data-testid="internship-detail-access-gate"
+              className="bg-white rounded-2xl border border-slate-200 p-10 sm:p-12 text-center space-y-4 shadow-xs"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-[#E6F7F3] text-[#4B9C93] flex items-center justify-center mx-auto border border-[#4B9C93]/20">
+                {accessGate.code === "LOGIN_REQUIRED" ? (
+                  <LogIn className="w-7 h-7" />
+                ) : accessGate.code === "GRADUATION_EXPIRED" ? (
+                  <Lock className="w-7 h-7" />
+                ) : (
+                  <ShieldCheck className="w-7 h-7" />
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+                  {accessGate.code === "LOGIN_REQUIRED"
+                    ? "Log In to View Internship Details"
+                    : accessGate.code === "GRADUATION_EXPIRED"
+                    ? "Graduation Eligibility Ended"
+                    : "Verification Required for Full Details"}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                  {accessGate.message}
+                </p>
+              </div>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                {accessGate.code === "LOGIN_REQUIRED" ? (
+                  <Link
+                    href="/login"
+                    data-testid="detail-login-cta"
+                    className="px-5 py-2.5 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs sm:text-sm font-bold rounded-xl transition-colors shadow-xs"
+                  >
+                    Log In
+                  </Link>
+                ) : accessGate.code === "GRADUATION_EXPIRED" ? (
+                  <Link
+                    href="/help"
+                    data-testid="detail-support-cta"
+                    className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold rounded-xl transition-colors shadow-xs"
+                  >
+                    Contact Support / Request Review
+                  </Link>
+                ) : (
+                  <Link
+                    href="/verification"
+                    data-testid="detail-verify-cta"
+                    className="px-5 py-2.5 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs sm:text-sm font-bold rounded-xl transition-colors shadow-xs"
+                  >
+                    Verify Student Profile
+                  </Link>
+                )}
+                <Link
+                  href="/internships"
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl transition-colors"
+                >
+                  Back to Internships
+                </Link>
+              </div>
+            </div>
+          )}
+
           {/* Not Found / Error State */}
-          {!loading && (error || !internship) && (
+          {!loading && !accessGate && (error || !internship) && (
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-4 shadow-xs">
               <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center mx-auto border border-rose-100">
                 <AlertCircle className="w-7 h-7" />

@@ -188,17 +188,85 @@ export function buildProfileUpdatePayload(role, profileState = {}) {
   }
 
   // Student
-  return {
+  const cleanTags = (tags) =>
+    Array.isArray(tags)
+      ? tags.map((tag) => String(tag || "").trim()).filter(Boolean)
+      : String(tags || "")
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean);
+
+  const studentPayload = {
     name: (profileState.name || "").trim(),
     headline: profileState.headline || "",
     college: profileState.college || "",
-    department: profileState.department || "",
+    course: profileState.course ?? "",
+    branch: profileState.branch ?? (profileState.department || ""),
+    department: profileState.department ?? (profileState.branch || profileState.course || ""),
+    location: profileState.location || "",
+    experienceLevel: profileState.experienceLevel || "",
+    openToWorkMessage: profileState.openToWorkMessage || "",
     phone: profileState.phone || "",
     bio: profileState.bio || "",
     resumeUrl: profileState.resumeUrl || "",
-    github: profileState.github || "",
-    linkedin: profileState.linkedin || "",
+    portfolioUrl: profileState.portfolioUrl || "",
+    githubUrl: (profileState.githubUrl ?? profileState.github) || "",
+    linkedinUrl: (profileState.linkedinUrl ?? profileState.linkedin) || "",
+    github: (profileState.github ?? profileState.githubUrl) || "",
+    linkedin: (profileState.linkedin ?? profileState.linkedinUrl) || "",
   };
+
+  const gradYearLocked = Boolean(profileState.graduationYearLocked);
+  const rawGradYear = profileState.graduationYear ?? profileState.gradYear;
+  const trimmedGradYear =
+    rawGradYear !== undefined && rawGradYear !== null ? String(rawGradYear).trim() : "";
+  if (!gradYearLocked && trimmedGradYear !== "") {
+    studentPayload.graduationYear = Number(trimmedGradYear);
+  }
+
+  if (Array.isArray(profileState.skills)) {
+    studentPayload.skills = profileState.skills
+      .filter((s) => s && String(s.name || "").trim())
+      .map((s) => ({
+        name: String(s.name).trim(),
+        level: s.level || "intermediate",
+      }));
+  }
+
+  if (Array.isArray(profileState.projects)) {
+    studentPayload.projects = profileState.projects
+      .filter((p) => p && String(p.title || "").trim())
+      .map((p) => ({
+        ...(p.id ? { id: String(p.id).trim() } : {}),
+        title: String(p.title).trim(),
+        description: String(p.description || "").trim(),
+        tags: cleanTags(p.tags),
+        repoUrl: String(p.repoUrl || "").trim(),
+        liveUrl: String(p.liveUrl || "").trim(),
+        verified: Boolean(p.verified),
+      }));
+  }
+
+  if (Array.isArray(profileState.certifications)) {
+    studentPayload.certifications = profileState.certifications
+      .filter((c) => c && String(c.name || "").trim())
+      .map((c) => ({
+        name: String(c.name).trim(),
+        issuingOrganization: String(c.issuingOrganization || "").trim(),
+        validationDate: c.validationDate || null,
+      }));
+  }
+
+  if (Array.isArray(profileState.achievements)) {
+    studentPayload.achievements = profileState.achievements
+      .filter((a) => a && String(a.achievement || "").trim())
+      .map((a) => ({
+        achievement: String(a.achievement).trim(),
+        year: a.year ? Number(a.year) : null,
+      }));
+  }
+
+  return studentPayload;
 }
 
 export function buildNotificationUpdatePayload(role, notifsState = {}) {

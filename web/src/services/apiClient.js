@@ -546,11 +546,30 @@ export const collegeService = {
 
 export const verificationService = {
   submit: async (verificationData) => {
-    return apiRequest("/verifications", "POST", verificationData);
+    return apiRequest("/verifications/submit", "POST", verificationData);
+  },
+
+  getMyStatus: async () => {
+    return apiRequest("/verifications/my-status", "GET");
   },
 
   getMyRequests: async () => {
-    return apiFetchWithFallback("/verifications/my-requests", "GET", null, []);
+    const res = await apiFetchWithFallback("/verifications/my-status", "GET", null, null);
+    return Array.isArray(res?.requests) ? res.requests : [];
+  },
+
+  fetchDocumentBlob: async (verificationId, index = null) => {
+    const query =
+      index !== null && index !== undefined && index !== ""
+        ? `?index=${encodeURIComponent(index)}`
+        : "";
+    return apiRequest(
+      `/verifications/${encodeURIComponent(verificationId)}/document${query}`,
+      "GET",
+      null,
+      {},
+      "blob"
+    );
   },
 };
 
@@ -563,6 +582,10 @@ export const internshipService = {
 
   getById: async (id) => {
     return apiFetchWithFallback(`/internships/${id}`, "GET", null, null);
+  },
+
+  getByIdStrict: async (id) => {
+    return apiRequest(`/internships/${encodeURIComponent(id)}`, "GET");
   },
 
   create: async (internshipData) => {
@@ -725,11 +748,24 @@ export const adminService = {
     return apiFetchWithFallback(endpoint, "GET", null, []);
   },
 
-  reviewVerification: async (verificationId, status, rejectionReason = "") => {
-    return apiRequest(`/admin/verifications/${verificationId}`, "PUT", {
-      status,
-      rejectionReason,
-    });
+  reviewVerification: async (verificationId, status, extra = "") => {
+    const payload =
+      typeof extra === "string"
+        ? { status, rejectionReason: extra }
+        : { status, ...(extra || {}) };
+    return apiRequest(`/admin/verifications/${encodeURIComponent(verificationId)}`, "PUT", payload);
+  },
+
+  batchReviewVerifications: async (decisions = []) => {
+    return apiRequest("/admin/verifications/batch", "POST", { decisions });
+  },
+
+  sendVerificationMessage: async (verificationId, message) => {
+    return apiRequest(
+      `/admin/verifications/${encodeURIComponent(verificationId)}/message`,
+      "POST",
+      { message }
+    );
   },
 
   getAnalytics: async () => {

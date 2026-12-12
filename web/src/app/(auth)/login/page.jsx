@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { authService } from "@/services/apiClient";
-import { getUserDashboardPath } from "@/hooks/useAuth";
+import { getUserDashboardPath, getUserRole } from "@/hooks/useAuth";
+import { markLoginVerificationReminderPending } from "@/features/verification/verificationUtils.mjs";
 import { requestGoogleAccessToken } from "@/features/auth/googleAuth";
 
 const roleConfigs = {
@@ -42,6 +43,19 @@ const roleConfigs = {
     dashboardRoute: "/admin/dashboard",
   },
 };
+
+function maybeQueueStudentVerificationReminder(userData) {
+  if (!userData || getUserRole(userData) !== "student") return;
+  const verificationStatus = userData.studentVerificationStatus;
+  const isApprovedStudent =
+    verificationStatus === "approved" ||
+    (!verificationStatus && Boolean(userData.collegeIdVerified));
+  if (!isApprovedStudent) {
+    markLoginVerificationReminderPending(
+      typeof sessionStorage !== "undefined" ? sessionStorage : null
+    );
+  }
+}
 
 function LoginFormContent() {
   const router = useRouter();
@@ -106,6 +120,7 @@ function LoginFormContent() {
         setLoading(false);
         return;
       }
+      maybeQueueStudentVerificationReminder(res?.data);
       const targetRoute = getUserDashboardPath(res?.data) || config.dashboardRoute;
       router.push(targetRoute);
     } catch (err) {
@@ -167,7 +182,9 @@ function LoginFormContent() {
         accessToken,
         role: activeRole,
       });
+      const userData = res?.data?.user || res?.data;
       const resolvedRole = res?.data?.role || res?.data?.user?.role || activeRole;
+      maybeQueueStudentVerificationReminder(userData);
       const targetRoute = getUserDashboardPath(resolvedRole) || config.dashboardRoute;
       router.push(targetRoute);
     } catch (err) {

@@ -76,3 +76,35 @@ export const authMiddleware = (req, res, next) => {
     });
   }
 };
+
+export const optionalAuthMiddleware = (req, res, next) => {
+  const authorization = req.headers.authorization;
+  if (!authorization || !authorization.startsWith('Bearer ')) {
+    req.user = null;
+    return next();
+  }
+
+  const token = authorization.slice(7).trim();
+  if (!token) {
+    req.user = null;
+    return next();
+  }
+
+  const jwtSecret = process.env.JWT_SECRET || 'dev_secret_key_showmyskills_2026';
+  try {
+    const decoded = jwt.verify(token, jwtSecret);
+    if (!decoded?.sub) {
+      req.user = null;
+      return next();
+    }
+    req.user = {
+      id: decoded.sub,
+      email: decoded.email,
+      role: decoded.role,
+      roleTag: decoded.roleTag,
+    };
+  } catch {
+    req.user = null;
+  }
+  return next();
+};

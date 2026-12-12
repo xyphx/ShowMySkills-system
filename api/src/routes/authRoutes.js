@@ -1,24 +1,9 @@
 import { Router } from 'express';
-import multer from 'multer';
 import { authController } from '../controllers/authController.js';
 import { authMiddleware } from '../middleware/authMiddleware.js';
 import { authRateLimiter, otpRateLimiter } from '../middleware/security.js';
 import { validateLogin, validateProfileUpdate, validateRegister } from '../validators/authValidator.js';
-
-const upload = multer({
-  dest: 'uploads/college-ids/',
-  limits: {
-    fileSize: 5 * 1024 * 1024,
-  },
-  fileFilter: (req, file, cb) => {
-    const allowedTypes = ['image/jpeg', 'image/png', 'application/pdf'];
-    if (allowedTypes.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only JPG, PNG, and PDF files are allowed'));
-    }
-  },
-});
+import { handleSingleUpload, uploadStudentIdDocument } from '../services/uploadService.js';
 
 const router = Router();
 
@@ -240,7 +225,7 @@ router.post('/google', authRateLimiter, authController.googleAuth);
 router.post(
   '/register',
   authRateLimiter,
-  upload.single('collegeIdFile'),
+  handleSingleUpload(uploadStudentIdDocument, 'collegeIdFile'),
   validateRegister,
   authController.register
 );

@@ -279,6 +279,8 @@ router.delete('/internships/:id', adminController.deleteInternship);
  *                     $ref: '#/components/schemas/VerificationRequest'
  */
 router.get('/verifications', adminController.getVerifications);
+router.post('/verifications/batch', adminController.batchReviewVerifications);
+router.post('/verifications/:id/message', adminController.sendVerificationMessage);
 
 /**
  * @openapi

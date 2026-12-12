@@ -10,6 +10,8 @@ import {
 import { storageService } from '../services/storageService.js';
 import Application from '../models/Application.js';
 import Notification from '../models/Notification.js';
+import User from '../models/User.js';
+import { evaluateStudentEligibility } from '../utils/studentVerificationPolicy.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -31,6 +33,35 @@ export const listInternships = async (req, res, next) => {
 
 export const internshipDetails = async (req, res, next) => {
   try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        code: 'LOGIN_REQUIRED',
+        message: 'Please log in to view full internship details.',
+      });
+    }
+
+    const actorRole = String(req.user.role || '').trim().toLowerCase();
+    if (actorRole === 'student') {
+      const student = await User.findById(req.user.id).select(
+        'role graduationYear graduationYearVerified collegeIdVerified studentVerificationStatus pendingVerificationActionCount collegeIdDocument collegeIdDocumentFileId'
+      );
+      if (!student) {
+        return res.status(404).json({ success: false, message: 'Student account not found' });
+      }
+      const eligibility = evaluateStudentEligibility(student);
+      if (!eligibility.canOpenDetails) {
+        return res.status(403).json({
+          success: false,
+          code: eligibility.blockCode || 'VERIFICATION_REQUIRED',
+          verificationStatus: eligibility.verificationStatus,
+          graduationExpired: eligibility.graduationExpired,
+          message: eligibility.blockMessage,
+          data: { eligibility },
+        });
+      }
+    }
+
     const internship = await getInternshipById(req.params.id);
 
     return res.status(200).json({
