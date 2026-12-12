@@ -921,6 +921,36 @@ test('Full HTTP Express Round-Trip: PUT /api/auth/me -> DB -> GET /api/auth/me p
   });
   assert.deepEqual(reloaded, afterSave);
 
+  // Student with valid PDF resume + at least one skill reaches 100% WITHOUT projects, certifications, or achievements
+  const withoutOptionalListsPayload = buildProfileUpdatePayload('student', {
+    ...formState,
+    bio: '',
+    openToWorkMessage: '',
+    portfolioUrl: '',
+    github: '',
+    linkedin: '',
+    interests: '',
+    projects: [],
+    certifications: [],
+    achievements: [],
+  });
+  const withoutListsRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(withoutOptionalListsPayload),
+  });
+  const withoutListsJson = await withoutListsRes.json();
+  assert.equal(withoutListsRes.status, 200);
+  assert.equal(withoutListsJson.data.completionPercentage, 100);
+  assert.deepEqual(getMissingStudentProfileFields(withoutListsJson.data), []);
+
+  // Missing or non-PDF resume prevents 100% completion
+  storedUser.resumeUrl = '/uploads/resumes/legacy.docx';
+  const legacyResumeReload = await userService.getCurrentUserById(storedUser._id);
+  assert.equal(legacyResumeReload.completionPercentage, 75);
+  assert.deepEqual(getMissingStudentProfileFields(legacyResumeReload), ['PDF resume']);
+  storedUser.resumeUrl = '/uploads/resumes/student-resume.pdf';
+
   // Trying to modify or clear a verified graduation year must still fail with 403
   const modifyRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
     method: 'PUT',

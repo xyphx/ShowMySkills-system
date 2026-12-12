@@ -1576,7 +1576,7 @@ export default function SettingsPage() {
                         <div>
                           <h3 className="text-sm font-bold text-gray-900">Resume</h3>
                           <p className="text-xs text-gray-500 mt-1">
-                            Upload a PDF, DOC, or DOCX file up to 10 MB.
+                            Upload a PDF resume (.pdf) up to 5 MB.
                           </p>
                         </div>
                         <ResumeManager

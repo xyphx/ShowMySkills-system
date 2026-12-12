@@ -1,3 +1,5 @@
+import { isPdfResumeCandidate } from "../applications/applicationQuestionsHelper.mjs";
+
 const hasText = (value) => typeof value === "string" && value.trim().length > 0;
 const hasNamedItem = (items, field) =>
   Array.isArray(items) && items.some((item) => item && typeof item === "object" && hasText(item[field]));
@@ -57,12 +59,7 @@ export function getMissingStudentProfileFields(profile = {}) {
       (Array.isArray(profile.primarySkills) && profile.primarySkills.some(hasText)),
     "At least one skill"
   );
-  requireField(hasNamedItem(profile.projects, "title"), "At least one project");
-  requireField(hasText(profile.resumeUrl), "Resume");
-  requireField(
-    hasNamedItem(profile.certifications, "name") || hasNamedItem(profile.achievements, "achievement"),
-    "Certification or achievement"
-  );
+  requireField(isPdfResumeCandidate(profile.resumeUrl), "PDF resume");
 
   return missing;
 }

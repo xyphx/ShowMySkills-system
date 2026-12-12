@@ -901,7 +901,8 @@ test('Legacy Non-PDF & Unified Resume Display: preserves legacy files visibly wi
   assert.equal(legacyStepCheck.isValid, false);
   assert(legacyStepCheck.errors.resumeUrl);
 
-  // Server apply also blocks selecting a legacy non-PDF file without touching User.resumeUrl
+  // Server apply blocks uncomplete non-PDF profile resume at the 100% gate (403),
+  // and blocks selecting a legacy non-PDF application resume even when profile has a valid PDF (400).
   const origIntFindById = Internship.findById;
   const origUserFindById = User.findById;
   const origAppFindOne = Application.findOne;
@@ -920,7 +921,7 @@ test('Legacy Non-PDF & Unified Resume Display: preserves legacy files visibly wi
     Application.findOne = origAppFindOne;
   });
 
-  const resLegacyApply = createMockResponse();
+  const resLegacyProfileApply = createMockResponse();
   await applicationController.apply(
     {
       user: { id: 'stu-legacy-doc', role: 'student' },
@@ -931,6 +932,33 @@ test('Legacy Non-PDF & Unified Resume Display: preserves legacy files visibly wi
           college: 'CUSAT',
           email: 'devika@cusat.ac.in',
           resumeUrl: '/uploads/resumes/legacy-resume.docx',
+        },
+        answers: [],
+      },
+    },
+    resLegacyProfileApply,
+    (err) => {
+      throw err;
+    }
+  );
+  assert.equal(resLegacyProfileApply.statusCode, 403);
+  assert.equal(resLegacyProfileApply.body.code, 'PROFILE_INCOMPLETE');
+
+  User.findById = async () => ({
+    ...userWithLegacy,
+    resumeUrl: '/uploads/resumes/valid-profile.pdf',
+  });
+  const resLegacyApply = createMockResponse();
+  await applicationController.apply(
+    {
+      user: { id: 'stu-legacy-doc', role: 'student' },
+      body: {
+        internshipId: 'int-pdf',
+        basicDetails: {
+          name: 'Devika Nair',
+          college: 'CUSAT',
+          email: 'devika@cusat.ac.in',
+          resumeUrl: '/uploads/resumes/old-notes.doc',
         },
         answers: [],
       },
@@ -1265,7 +1293,7 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
   assert.ok(approvedNoSkill.missingFields.includes('At least one skill'));
   assert.match(approvedNoSkill.message, /100%/);
 
-  // Optional fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl, interests) omitted still allow applying
+  // Optional fields (projects, certifications, achievements, bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl, interests) omitted still allow applying
   const eligibleWithoutOptional = evaluateStudentApplicationRequirements(
     makeEligibleStudent({
       bio: '',
@@ -1274,9 +1302,24 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
       githubUrl: '',
       linkedinUrl: '',
       interests: [],
+      projects: [],
+      certifications: [],
+      achievements: [],
     })
   );
   assert.equal(eligibleWithoutOptional.canApply, true);
+
+  // Missing or non-PDF resume blocks applying in UI eligibility helper
+  const nonPdfResumeGate = evaluateStudentApplicationRequirements(
+    makeEligibleStudent({
+      resumeUrl: '/uploads/resumes/legacy-cv.docx',
+      completionPercentage: 75,
+    })
+  );
+  assert.equal(nonPdfResumeGate.canApply, false);
+  assert.equal(nonPdfResumeGate.profileComplete, false);
+  assert.ok(nonPdfResumeGate.missingFields.includes('PDF resume'));
+  assert.match(nonPdfResumeGate.message, /PDF resume/);
 
   // 2. UI components render top notification banner, enabled Submit Application CTA, and portal blockers
   assert(detailClientSource.includes('data-testid="top-application-requirements-banner"'));
@@ -1384,7 +1427,24 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
   assert.ok(resIncomplete.body.data.requirements.missingProfileFields.includes('At least one skill'));
   assert.equal(createCalls, 0);
 
-  // Case D: Both approved verification AND 100% profile (with bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl omitted)
+  // Case D: Verification approved, non-PDF resume blocks server apply even if stale completionPercentage is 100
+  currentStudent = makeEligibleStudent({
+    _id: 'stu-gate-nonpdf',
+    resumeUrl: '/uploads/resumes/legacy.docx',
+    completionPercentage: 100,
+  });
+  const resNonPdf = createMockResponse();
+  await applicationController.apply(
+    { user: { id: 'stu-gate-nonpdf', role: 'student' }, body: { internshipId: 'int-gate' } },
+    resNonPdf,
+    (err) => { throw err; }
+  );
+  assert.equal(resNonPdf.statusCode, 403);
+  assert.equal(resNonPdf.body.code, 'PROFILE_INCOMPLETE');
+  assert.ok(resNonPdf.body.data.requirements.missingProfileFields.includes('PDF resume'));
+  assert.equal(createCalls, 0);
+
+  // Case E: Both approved verification AND 100% profile (with projects, certifications, achievements, bio, links, interests omitted)
   currentStudent = makeEligibleStudent({
     _id: 'stu-gate-d',
     bio: '',
@@ -1393,6 +1453,9 @@ test('Application Gate: requires BOTH approved student verification AND 100% pro
     githubUrl: '',
     linkedinUrl: '',
     interests: [],
+    projects: [],
+    certifications: [],
+    achievements: [],
     completionPercentage: 80, // stale DB value recalculated as 100% by server
   });
   assert.equal(evaluateStudentApplicationGate(currentStudent).canApply, true);

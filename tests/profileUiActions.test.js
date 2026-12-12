@@ -114,9 +114,7 @@ test("completion helper reports fields missing under the backend student policy"
     "Branch",
     "Graduation year",
     "At least one skill",
-    "At least one project",
-    "Resume",
-    "Certification or achievement",
+    "PDF resume",
   ]);
 
   const missingOnlySkill = getMissingStudentProfileFields({
@@ -129,13 +127,25 @@ test("completion helper reports fields missing under the backend student policy"
     branch: "CS",
     graduationYear: 2027,
     skills: [],
-    projects: [{ title: "App" }],
     resumeUrl: "/uploads/resumes/student.pdf",
-    certifications: [{ name: "Certificate" }],
   });
   assert.deepEqual(missingOnlySkill, ["At least one skill"]);
 
-  // Optional fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl) are not required for 100%
+  const missingNonPdfResume = getMissingStudentProfileFields({
+    name: "Student",
+    headline: "Engineer",
+    location: "City",
+    profileIcon: "/avatar.png",
+    college: "College",
+    course: "BSc",
+    branch: "CS",
+    graduationYear: 2027,
+    skills: [{ name: "JavaScript" }],
+    resumeUrl: "/uploads/resumes/legacy-resume.docx",
+  });
+  assert.deepEqual(missingNonPdfResume, ["PDF resume"]);
+
+  // Projects, certifications, achievements, and optional profile fields (bio, openToWorkMessage, portfolioUrl, githubUrl, linkedinUrl, interests) are not required for 100%
   const complete = getMissingStudentProfileFields({
     name: "Student",
     headline: "Engineer",
@@ -146,9 +156,7 @@ test("completion helper reports fields missing under the backend student policy"
     branch: "CS",
     graduationYear: 2027,
     skills: [{ name: "JavaScript" }],
-    projects: [{ title: "App" }],
     resumeUrl: "/uploads/resumes/student.pdf",
-    certifications: [{ name: "Certificate" }],
   });
   assert.deepEqual(complete, []);
 });
