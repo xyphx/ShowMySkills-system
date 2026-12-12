@@ -395,7 +395,7 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
                     </div>
                   </div>
 
-                  {/* Top Action */}
+                  {/* Top Status & Dates */}
                   <div className="flex flex-col sm:items-end gap-2 shrink-0">
                     {alreadyApplied ? (
                       <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
@@ -407,26 +407,7 @@ export default function InternshipDetailClient({ id: propId, initialApply = fals
                         <AlertCircle className="w-4 h-4 text-slate-500" />
                         Applications Closed
                       </div>
-                    ) : internship.applicationUrl ? (
-                      <a
-                        href={internship.applicationUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-5 py-2.5 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold rounded-xl transition-colors shadow-2xs inline-flex items-center gap-2 text-center justify-center"
-                      >
-                        Apply on Portal
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setShowApplyModal(true)}
-                        className="px-6 py-2.5 bg-[#4B9C93] hover:bg-[#3d867e] text-white text-xs font-bold rounded-xl transition-colors shadow-2xs inline-flex items-center gap-2 cursor-pointer text-center justify-center"
-                      >
-                        <Briefcase className="w-4 h-4" />
-                        Apply Now
-                      </button>
-                    )}
+                    ) : null}
 
                     <span className="text-[11px] text-slate-400">
                       Posted on {internship.createdAt ? new Date(internship.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "Recently"}
