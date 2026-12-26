@@ -501,6 +501,25 @@ export const authService = {
   resetPassword: async (email, otp, newPassword, token) => {
     return apiRequest("/auth/reset-password", "POST", { email, otp, newPassword, token });
   },
+
+  requestEmailChange: async ({ newEmail, currentPassword }) => {
+    return apiRequest("/auth/email-change/request", "POST", { newEmail, currentPassword });
+  },
+
+  confirmEmailChange: async ({ newEmail, otp }) => {
+    const res = await apiRequest("/auth/email-change/confirm", "POST", { newEmail, otp });
+    if (res?.data) {
+      const accessToken = res.data.accessToken || res.data.token;
+      if (accessToken) {
+        tokenStorage.setTokens({
+          accessToken,
+          refreshToken: res.data.refreshToken,
+        });
+      }
+      storeUserProfile(res.data);
+    }
+    return res;
+  },
 };
 
 export const bookmarkService = {

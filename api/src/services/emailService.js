@@ -27,6 +27,24 @@ export const emailService = {
     });
   },
 
+  sendEmailChangeOtp: async ({ to, name, otp, expiresInMinutes = 10 }) => {
+    const appUrl = getAppUrl();
+    return sendEmail({
+      to,
+      subject: 'Verify Your New ShowMySkills Login Email',
+      template: EMAIL_TEMPLATES.OTP_GENERIC,
+      data: {
+        name: name || 'there',
+        title: 'Confirm Your New Login Email',
+        message: 'Enter this one-time verification code to update your ShowMySkills login email address:',
+        otp,
+        expiresInMinutes,
+        ctaUrl: `${appUrl}/settings`,
+        ctaLabel: 'Return to ShowMySkills',
+      },
+    });
+  },
+
   sendOfficialAdminOtp: async (officialEmail, otp, applicantEmail) => {
     const appUrl = getAppUrl();
     return sendEmail({

@@ -384,6 +384,7 @@ const userSchema = new mongoose.Schema(
       companySize: { type: String, default: '' },
       website: { type: String, default: '' },
       linkedin: { type: String, default: '' },
+      contactEmail: { type: String, trim: true, lowercase: true, default: '' },
       isVerified: { type: Boolean, default: false },
       awards: [
         {

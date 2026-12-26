@@ -137,6 +137,7 @@ export const ROLE_PROFILE_ALLOWED_FIELDS = {
     'establishmentYear',
     'companySize',
     'teamSize',
+    'contactEmail',
   ]),
   college: new Set([
     'name',
@@ -181,6 +182,7 @@ export const ALLOWED_COMPANY_SUBFIELDS = new Set([
   'companySize',
   'website',
   'linkedin',
+  'contactEmail',
 ]);
 
 export const ALLOWED_COLLEGE_SUBFIELDS = new Set([

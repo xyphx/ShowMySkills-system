@@ -160,6 +160,31 @@ export const authController = {
     }
   },
 
+  requestEmailChange: async (req, res, next) => {
+    try {
+      const result = await userService.requestEmailChange(req.user.id, {
+        newEmail: req.body?.newEmail,
+        currentPassword: req.body?.currentPassword,
+      });
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  confirmEmailChange: async (req, res, next) => {
+    try {
+      const result = await userService.confirmEmailChange(
+        req.user.id,
+        { newEmail: req.body?.newEmail, otp: req.body?.otp },
+        { activeRole: req.user.activeRole || req.user.role, mfa: req.user.mfa }
+      );
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  },
+
   requestAccountDeletionOtp: async (req, res, next) => {
     try {
       const result = await userService.requestAccountDeletionOtp(req.user.id);

@@ -77,7 +77,7 @@ const containsUnsafeKey = (value) => {
 const PROFILE_STRING_FIELDS = [
   'name', 'headline', 'bio', 'about', 'location', 'phone', 'profileIcon', 'college', 'collegeName',
   'course', 'branch', 'department', 'experienceLevel', 'portfolioUrl', 'githubUrl',
-  'linkedinUrl', 'github', 'linkedin', 'logo', 'companySize', 'teamSize', 'openToWorkMessage',
+  'linkedinUrl', 'github', 'linkedin', 'logo', 'companySize', 'teamSize', 'contactEmail', 'openToWorkMessage',
   'currentPassword', 'newPassword',
 ];
 
@@ -137,6 +137,16 @@ export const validateProfileUpdate = (req, res, next) => {
     const phone = data.phone.trim();
     const digitCount = phone.replace(/\D/g, '').length;
     if (!/^\+?[\d().\s-]+$/.test(phone) || digitCount < 7 || digitCount > 15) return invalid('phone');
+  }
+  for (const [field, value] of [
+    ['contactEmail', data.contactEmail],
+    ['companyProfile.contactEmail', data.companyProfile?.contactEmail],
+  ]) {
+    if (value !== undefined && value !== null) {
+      if (typeof value !== 'string') return invalid(field);
+      const trimmed = value.trim();
+      if (trimmed && (trimmed.length > 254 || !EMAIL_REGEX.test(trimmed))) return invalid(field);
+    }
   }
   for (const [field, value] of [
     ['profileIcon', data.profileIcon],

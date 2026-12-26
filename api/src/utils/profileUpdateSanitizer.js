@@ -29,7 +29,7 @@ const arrayFieldAllowLists = {
 const objectFieldAllowLists = {
   companyProfile: new Set([
     'companyName', 'logo', 'tagline', 'aboutCompany', 'establishedYear',
-    'industryType', 'companySize', 'website', 'linkedin', 'awards', 'certifications',
+    'industryType', 'companySize', 'website', 'linkedin', 'contactEmail', 'awards', 'certifications',
   ]),
   collegeProfile: new Set([
     'collegeName', 'aboutCollege', 'establishedYear', 'collegeType', 'pincode',
