@@ -62,7 +62,6 @@ const EMPTY_INTERNSHIP_FORM = {
 export default function AmbassadorLaunchpadPage() {
   const dialog = useDialog();
   const { user, authResolved } = useAuth();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("external"); // "external" | "site"
 
   const [launchpadItems, setLaunchpadItems] = useState([]);
@@ -273,23 +272,16 @@ export default function AmbassadorLaunchpadPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F7F6] flex">
-      <DashboardSidebar
-        role="ambassador"
-        isOpen={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
+    <div className="min-h-screen bg-[#F4F7F6] flex overflow-x-hidden">
+      <DashboardSidebar />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 md:ml-[220px] ml-0 flex flex-col min-h-screen relative min-w-0 overflow-x-hidden">
         <DashboardHeader
           title="Campus Ambassador Launchpad"
           subtitle="Add, update, and manage external Launchpad programs and site internships"
-          onMenuClick={() => setSidebarOpen(true)}
-          role="ambassador"
-          user={user}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-5 sm:space-y-6 min-w-0">
           {toast.text && (
             <div
               className={`p-3.5 rounded-2xl border flex items-center gap-2.5 text-sm font-medium ${
@@ -308,59 +300,61 @@ export default function AmbassadorLaunchpadPage() {
           )}
 
           {/* Top Controls */}
-          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-2 bg-gray-100 p-1 rounded-xl w-fit">
+          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-gray-100 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 sm:flex sm:w-fit items-center gap-1.5 sm:gap-2 bg-gray-100 p-1 rounded-xl w-full overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab("external")}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 ${
                   activeTab === "external"
                     ? "bg-white text-gray-900 shadow-xs"
                     : "text-gray-600 hover:text-gray-900"
                 }`}
               >
-                <Rocket className="w-4 h-4 text-[#4B9C93]" />
-                External Launchpad ({launchpadItems.length})
+                <Rocket className="w-4 h-4 text-[#4B9C93] shrink-0" />
+                <span className="truncate">External Launchpad ({launchpadItems.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("site")}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 ${
                   activeTab === "site"
                     ? "bg-white text-gray-900 shadow-xs"
                     : "text-gray-600 hover:text-gray-900"
                 }`}
               >
-                <Briefcase className="w-4 h-4 text-[#4B9C93]" />
-                Site Internships ({siteInternships.length})
+                <Briefcase className="w-4 h-4 text-[#4B9C93] shrink-0" />
+                <span className="truncate">Site Internships ({siteInternships.length})</span>
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button onClick={() => switchPortal("student").catch(e => showMessage("error",e.message))}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
+              <button
+                type="button"
+                onClick={() => switchPortal("student").catch(e => showMessage("error", e.message))}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 whitespace-nowrap cursor-pointer"
               >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                Switch to Student View
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Switch to Student View</span>
               </button>
 
               {activeTab === "external" ? (
                 <button
                   type="button"
                   onClick={openCreateLaunchpad}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#009689] text-white text-xs sm:text-sm font-bold hover:bg-[#007e73] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#009689] text-white text-xs sm:text-sm font-bold hover:bg-[#007e73] cursor-pointer whitespace-nowrap"
                 >
-                  <Plus className="w-4 h-4" />
-                  Add External Internship
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Add External Internship</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setShowInternshipModal(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#009689] text-white text-xs sm:text-sm font-bold hover:bg-[#007e73] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#009689] text-white text-xs sm:text-sm font-bold hover:bg-[#007e73] cursor-pointer whitespace-nowrap"
                 >
-                  <Plus className="w-4 h-4" />
-                  Add Site Internship
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Add Site Internship</span>
                 </button>
               )}
             </div>
@@ -384,29 +378,29 @@ export default function AmbassadorLaunchpadPage() {
               Loading opportunities...
             </div>
           ) : activeTab === "external" ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredLaunchpad.map((item) => (
                 <div
                   key={item._id}
-                  className="bg-white rounded-2xl p-5 border border-gray-100 shadow-xs flex flex-col justify-between gap-4"
+                  className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-xs flex flex-col justify-between gap-4 min-w-0"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="text-xs font-bold text-[#4B9C93] uppercase tracking-wide">
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-[#4B9C93] uppercase tracking-wide break-words">
                           {item.company}
                         </span>
-                        <h3 className="text-base font-bold text-gray-900 mt-0.5">
+                        <h3 className="text-base font-bold text-gray-900 mt-0.5 break-words">
                           {item.position}
                         </h3>
                       </div>
                       {item.featured && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
                           Featured
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-gray-600 mt-2 line-clamp-2">{item.oneLiner}</p>
+                    <p className="text-xs text-gray-600 mt-2 line-clamp-2 break-words">{item.oneLiner}</p>
                     <div className="flex flex-wrap gap-2 mt-3 text-[11px] text-gray-500">
                       {item.location && <span>{item.location}</span>}
                       {item.stipend && <span>• {item.stipend}</span>}
@@ -414,16 +408,16 @@ export default function AmbassadorLaunchpadPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between pt-3 border-t border-gray-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-gray-100">
                     <a
                       href={item.applyUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#009689] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#009689] hover:underline whitespace-nowrap"
                     >
-                      Apply Link <ExternalLink className="w-3 h-3" />
+                      Apply Link <ExternalLink className="w-3 h-3 shrink-0" />
                     </a>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => openEditLaunchpad(item)}
@@ -445,28 +439,28 @@ export default function AmbassadorLaunchpadPage() {
                 </div>
               ))}
               {filteredLaunchpad.length === 0 && (
-                <div className="col-span-full bg-white rounded-2xl p-10 text-center text-sm text-gray-500 border border-gray-100">
+                <div className="col-span-full bg-white rounded-2xl p-8 sm:p-10 text-center text-sm text-gray-500 border border-gray-100">
                   No external Launchpad opportunities found.
                 </div>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredSiteInternships.map((item) => (
                 <div
                   key={item._id}
-                  className="bg-white rounded-2xl p-5 border border-gray-100 shadow-xs space-y-2"
+                  className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-xs space-y-2 min-w-0"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-xs font-bold text-[#4B9C93]">{item.company}</span>
-                      <h3 className="text-base font-bold text-gray-900">{item.role}</h3>
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-[#4B9C93] break-words">{item.company}</span>
+                      <h3 className="text-base font-bold text-gray-900 break-words">{item.role}</h3>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 capitalize">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 capitalize shrink-0">
                       {item.status || "active"}
                     </span>
                   </div>
-                  <p className="text-xs text-gray-600 line-clamp-2">{item.description}</p>
+                  <p className="text-xs text-gray-600 line-clamp-2 break-words">{item.description}</p>
                   <div className="flex flex-wrap gap-2 text-[11px] text-gray-500 pt-1">
                     <span>{item.location}</span>
                     <span>• {item.mode}</span>
@@ -475,7 +469,7 @@ export default function AmbassadorLaunchpadPage() {
                 </div>
               ))}
               {filteredSiteInternships.length === 0 && (
-                <div className="col-span-full bg-white rounded-2xl p-10 text-center text-sm text-gray-500 border border-gray-100">
+                <div className="col-span-full bg-white rounded-2xl p-8 sm:p-10 text-center text-sm text-gray-500 border border-gray-100">
                   No site internships found.
                 </div>
               )}
@@ -486,8 +480,8 @@ export default function AmbassadorLaunchpadPage() {
 
       {/* Add / Edit External Launchpad Modal */}
       {showLaunchpadModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+        <div className="fixed inset-0 z-[110] bg-black/50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-gray-900">
                 {editingLaunchpadId ? "Update Launchpad Opportunity" : "Add External Internship"}
@@ -682,18 +676,18 @@ export default function AmbassadorLaunchpadPage() {
                 </label>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowLaunchpadModal(false)}
-                  className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 cursor-pointer text-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingLaunchpad}
-                  className="px-5 py-2 rounded-xl bg-[#009689] text-white text-xs font-bold hover:bg-[#007e73] cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-[#009689] text-white text-xs font-bold hover:bg-[#007e73] cursor-pointer disabled:opacity-50 text-center"
                 >
                   {savingLaunchpad ? "Saving..." : editingLaunchpadId ? "Save Changes" : "Add Opportunity"}
                 </button>
@@ -705,8 +699,8 @@ export default function AmbassadorLaunchpadPage() {
 
       {/* Add Site Internship Modal */}
       {showInternshipModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+        <div className="fixed inset-0 z-[110] bg-black/50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-gray-900">Add Site Internship</h2>
               <button
@@ -798,18 +792,18 @@ export default function AmbassadorLaunchpadPage() {
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowInternshipModal(false)}
-                  className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 cursor-pointer text-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingInternship}
-                  className="px-5 py-2 rounded-xl bg-[#009689] text-white text-xs font-bold hover:bg-[#007e73] cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-[#009689] text-white text-xs font-bold hover:bg-[#007e73] cursor-pointer disabled:opacity-50 text-center"
                 >
                   {savingInternship ? "Publishing..." : "Publish Internship"}
                 </button>
