@@ -532,6 +532,46 @@ router.put('/me', authMiddleware, validateProfileUpdate, authController.updateMe
 
 /**
  * @openapi
+ * /api/auth/email-change/request:
+ *   post:
+ *     summary: Request a 6-digit OTP to change the authenticated account's login email
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Authentication
+ *     responses:
+ *       200:
+ *         description: Verification code sent to the requested new email
+ *       400:
+ *         description: Invalid email or missing password
+ *       401:
+ *         description: Incorrect current password or unauthorized
+ *       409:
+ *         description: Email already in use
+ */
+router.post('/email-change/request', authMiddleware, otpRateLimiter, authController.requestEmailChange);
+
+/**
+ * @openapi
+ * /api/auth/email-change/confirm:
+ *   post:
+ *     summary: Confirm login email change using the 6-digit OTP sent to the new email
+ *     security:
+ *       - bearerAuth: []
+ *     tags:
+ *       - Authentication
+ *     responses:
+ *       200:
+ *         description: Login email updated and fresh session tokens issued
+ *       400:
+ *         description: Invalid or expired OTP
+ *       409:
+ *         description: Email already in use
+ */
+router.post('/email-change/confirm', authMiddleware, otpRateLimiter, authController.confirmEmailChange);
+
+/**
+ * @openapi
  * /api/auth/refresh:
  *   post:
  *     summary: Exchange refresh token for a fresh access token

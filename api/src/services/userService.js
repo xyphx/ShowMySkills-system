@@ -63,7 +63,7 @@ const PUBLIC_PROFILE_FIELDS = [
   'githubUrl linkedinUrl openToWorkMessage createdAt updatedAt',
   'companyProfile.companyName companyProfile.logo companyProfile.tagline companyProfile.aboutCompany',
   'companyProfile.establishedYear companyProfile.industryType companyProfile.companySize',
-  'companyProfile.website companyProfile.linkedin companyProfile.awards companyProfile.certifications',
+  'companyProfile.website companyProfile.linkedin companyProfile.contactEmail companyProfile.awards companyProfile.certifications',
   'collegeProfile.collegeName collegeProfile.aboutCollege collegeProfile.establishedYear',
   'collegeProfile.collegeType collegeProfile.pincode collegeProfile.departments collegeProfile.courses',
   'collegeProfile.numberOfStudents collegeProfile.numberOfDepartments collegeProfile.placementRate',
@@ -77,7 +77,7 @@ export const DIRECTORY_PROFILE_FIELDS = [
   'achievements metrics reputationScore starCount topPercentile completionPercentage portfolioUrl githubUrl linkedinUrl',
   'openToWorkMessage createdAt updatedAt',
   'companyProfile.companyName companyProfile.tagline companyProfile.industryType companyProfile.companySize',
-  'companyProfile.website companyProfile.logo collegeProfile.collegeName collegeProfile.collegeType',
+  'companyProfile.website companyProfile.logo companyProfile.contactEmail collegeProfile.collegeName collegeProfile.collegeType',
   'collegeProfile.website collegeProfile.logo',
 ].join(' ');
 
@@ -1065,6 +1065,235 @@ export const userService = {
     return { success:true, message:'Password updated successfully. You can now log in.' };
   },
 
+  requestEmailChange: async (userId, { newEmail, currentPassword } = {}) => {
+    const normalizedNewEmail = typeof newEmail === 'string' ? newEmail.trim().toLowerCase() : '';
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!normalizedNewEmail || normalizedNewEmail.length > 254 || !emailPattern.test(normalizedNewEmail)) {
+      const err = new Error('Please enter a valid new email address.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (typeof currentPassword !== 'string' || !currentPassword) {
+      const err = new Error('Current password is required to change your login email.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const user = await User.findById(userId).select('name email password');
+    if (!user) {
+      const err = new Error('User not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const currentEmail = String(user.email || '').trim().toLowerCase();
+    if (normalizedNewEmail === currentEmail) {
+      const err = new Error('New login email must be different from your current email.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const passwordMatches = await bcrypt.compare(currentPassword, user.password);
+    if (!passwordMatches) {
+      const err = new Error('Current password is incorrect.');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    const existingWithEmail = await User.exists({
+      email: normalizedNewEmail,
+      _id: { $ne: user._id },
+    });
+    if (existingWithEmail) {
+      const err = new Error('An account with this email address already exists.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const targetKey = `${String(user._id).toLowerCase()}:${normalizedNewEmail}`;
+    const existingOtp = await OtpVerification.findOne({
+      target: targetKey,
+      type: 'email_change',
+    });
+
+    const now = new Date();
+    if (existingOtp && !existingOtp.used) {
+      const elapsedSinceLastSend = now.getTime() - existingOtp.lastSentAt.getTime();
+      if (elapsedSinceLastSend < RATE_LIMIT_COOLDOWN_MS) {
+        const remainingSec = Math.ceil((RATE_LIMIT_COOLDOWN_MS - elapsedSinceLastSend) / 1000);
+        const err = new Error(`Please wait ${remainingSec} seconds before requesting a new code.`);
+        err.statusCode = 429;
+        throw err;
+      }
+
+      const isWithinResendWindow =
+        now.getTime() - existingOtp.updatedAt.getTime() < RESEND_WINDOW_MS;
+      if (isWithinResendWindow && existingOtp.resendCount >= MAX_RESENDS_WINDOW) {
+        const err = new Error('Maximum resend attempts reached. Please try again after 15 minutes.');
+        err.statusCode = 429;
+        throw err;
+      }
+    }
+
+    const plainOtp = generateOtp();
+    const otpHash = hashOtp(plainOtp);
+    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+
+    await OtpVerification.findOneAndUpdate(
+      { target: targetKey, type: 'email_change' },
+      {
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        resendCount:
+          existingOtp && now.getTime() - existingOtp.updatedAt.getTime() < RESEND_WINDOW_MS
+            ? existingOtp.resendCount + 1
+            : 1,
+        lastSentAt: now,
+        verified: false,
+        verifiedAt: null,
+        used: false,
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    const emailResult = await emailService.sendEmailChangeOtp({
+      to: normalizedNewEmail,
+      name: user.name,
+      otp: plainOtp,
+      expiresInMinutes: 10,
+    });
+    if (!emailResult?.success) {
+      const err = new Error('Could not deliver verification code. Please try again shortly.');
+      err.statusCode = 503;
+      throw err;
+    }
+
+    return {
+      success: true,
+      message: `Verification code sent to ${normalizedNewEmail}.`,
+      pendingEmail: normalizedNewEmail,
+    };
+  },
+
+  confirmEmailChange: async (userId, { newEmail, otp } = {}, sessionContext = {}) => {
+    const normalizedNewEmail = typeof newEmail === 'string' ? newEmail.trim().toLowerCase() : '';
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const cleanOtp = String(otp || '').trim();
+    if (!normalizedNewEmail || normalizedNewEmail.length > 254 || !emailPattern.test(normalizedNewEmail)) {
+      const err = new Error('Please enter a valid new email address.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      const err = new Error('Please enter the 6-digit verification code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const user = await User.findById(userId).select('name email role roles accountType accountStatus emailVerified authVersion');
+    if (!user) {
+      const err = new Error('User not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const targetKey = `${String(user._id).toLowerCase()}:${normalizedNewEmail}`;
+    const record = await OtpVerification.findOne({
+      target: targetKey,
+      type: 'email_change',
+      used: false,
+    });
+    if (!record) {
+      const err = new Error('No active email change request found. Please request a new code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (record.expiresAt < new Date()) {
+      const err = new Error('Verification code has expired. Please request a new one.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+      const err = new Error('Maximum verification attempts reached. Please request a new code.');
+      err.statusCode = 429;
+      throw err;
+    }
+
+    if (hashOtp(cleanOtp) !== record.otpHash) {
+      record.attempts += 1;
+      await record.save();
+      const remaining = Math.max(0, MAX_OTP_ATTEMPTS - record.attempts);
+      const err = new Error(
+        remaining > 0
+          ? `Invalid verification code. ${remaining} attempt(s) remaining.`
+          : 'Invalid verification code. Maximum attempts reached. Please request a new code.'
+      );
+      err.statusCode = remaining > 0 ? 400 : 429;
+      throw err;
+    }
+
+    const duplicate = await User.exists({
+      email: normalizedNewEmail,
+      _id: { $ne: user._id },
+    });
+    if (duplicate) {
+      const err = new Error('An account with this email address already exists.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const consumed = await OtpVerification.findOneAndUpdate(
+      { _id: record._id, used: false },
+      { $set: { verified: true, verifiedAt: new Date(), used: true } },
+      { new: true }
+    );
+    if (!consumed) {
+      const err = new Error('This verification code has already been used. Please request a new code.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let updatedUser;
+    try {
+      updatedUser = await User.findByIdAndUpdate(
+        userId,
+        {
+          $set: { email: normalizedNewEmail, emailVerified: true, refreshTokens: [] },
+          $inc: { authVersion: 1 },
+        },
+        { new: true, runValidators: true }
+      ).select(`${AUTHENTICATED_PROFILE_FIELDS} authVersion`);
+    } catch (err) {
+      await OtpVerification.updateOne(
+        { _id: record._id },
+        { $set: { verified: false, verifiedAt: null, used: false } }
+      ).catch(() => {});
+      if (err?.code === 11000) {
+        const conflict = new Error('An account with this email address already exists.');
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+      throw err;
+    }
+
+    const activeRole = sessionContext.activeRole || updatedUser.role;
+    const tokens = await generateTokenPair(
+      updatedUser,
+      activeRole,
+      Boolean(sessionContext.mfa)
+    );
+
+    return {
+      success: true,
+      message: 'Login email updated successfully.',
+      data: { ...scoped(updatedUser, activeRole), ...tokens },
+    };
+  },
+
   requestAccountDeletionOtp: async (userId) => {
     const user = await User.findById(userId).select('name email');
     if (!user) {
@@ -1427,6 +1656,15 @@ export const userService = {
 
     if (safeData.github !== undefined && updateData.githubUrl === undefined) updateData.githubUrl = safeData.github;
     if (safeData.linkedin !== undefined && updateData.linkedinUrl === undefined) updateData.linkedinUrl = safeData.linkedin;
+    if (safeData.contactEmail !== undefined) {
+      updateData['companyProfile.contactEmail'] =
+        safeData.contactEmail === null ? '' : String(safeData.contactEmail).trim().toLowerCase();
+    } else if (updateData['companyProfile.contactEmail'] !== undefined) {
+      updateData['companyProfile.contactEmail'] =
+        updateData['companyProfile.contactEmail'] === null
+          ? ''
+          : String(updateData['companyProfile.contactEmail']).trim().toLowerCase();
+    }
     if (safeData.department !== undefined && updateData.branch === undefined) updateData.branch = safeData.department;
     if (safeData.about !== undefined && updateData.bio === undefined) updateData.bio = safeData.about;
     if (safeData.collegeName !== undefined && updateData.college === undefined) updateData.college = safeData.collegeName;
