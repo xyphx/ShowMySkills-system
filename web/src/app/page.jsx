@@ -230,7 +230,7 @@ export default function LandingPage() {
                 href="/about"
                 className="cursor-pointer bg-white hover:bg-slate-50 active:scale-95 text-[#181E29] border border-gray-900 px-5 sm:px-11 py-2.5 sm:py-3 rounded-full text-sm sm:text-lg font-semibold transition-all shadow-xs whitespace-nowrap"
               >
-                More
+                About
               </Link>
               <Link
                 href={hasSession ? accountPath : internshipsPath}

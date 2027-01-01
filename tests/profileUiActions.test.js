@@ -451,3 +451,31 @@ test("student Settings Profile Info includes all editable student fields with re
   const resumeCount = (settings.match(/<ResumeManager/g) || []).length;
   assert.equal(resumeCount, 1, "Settings should render exactly one Resume upload control");
 });
+
+test("PortalAccess RoleApplication and MyRoles invoke hooks before any early return to prevent React #310 on /profile and /student/roles", async () => {
+  const portalAccess = await read("../web/src/features/auth/PortalAccess.jsx");
+
+  const roleAppStart = portalAccess.indexOf("export function RoleApplication");
+  const myRolesStart = portalAccess.indexOf("export function MyRoles");
+  assert.notEqual(roleAppStart, -1);
+  assert.notEqual(myRolesStart, -1);
+
+  const roleAppBlock = portalAccess.slice(roleAppStart, myRolesStart);
+  const myRolesBlock = portalAccess.slice(myRolesStart);
+
+  for (const [name, block] of [
+    ["RoleApplication", roleAppBlock],
+    ["MyRoles", myRolesBlock],
+  ]) {
+    const firstReturnIdx = block.indexOf("return ");
+    assert.notEqual(firstReturnIdx, -1, `${name} should contain a return statement`);
+    const afterFirstReturn = block.slice(firstReturnIdx);
+    assert.doesNotMatch(
+      afterFirstReturn,
+      /\buse(State|Effect|Callback|Memo|Ref|HumanAvatar|Access)\s*\(/,
+      `${name} must not call React hooks after an early return`
+    );
+    const hookBeforeReturn = block.slice(0, firstReturnIdx);
+    assert.match(hookBeforeReturn, /\buseHumanAvatar\s*\(/, `${name} should call useHumanAvatar before early returns`);
+  }
+});

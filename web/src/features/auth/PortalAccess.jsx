@@ -52,22 +52,7 @@ function useAccess() {
 function findRole({ user,rows },role) {
   return rows.find(row => row.requestedRole === role) || (user.roles.includes(role) ? {status:'approved'} : null);
 }
-export function RoleApplication({role}) {
-  const access = useAccess();
-  const [reason,setReason] = useState('');
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState('');
-  const [sent,setSent] = useState(null);
-  const label = labels[role];
-  const {user} = access;
-  if (!user && !access.error) return <p role="status">Loading portal access…</p>;
-  if (user?.role !== 'student') return <div className="space-y-5 py-8 text-center">
-    <p>{access.error || (user.role === 'company' ? 'Company accounts cannot apply for individual roles.' : 'Use your Student session to apply.')}</p>
-    <Link className={button} href={'/login?role=student&apply=' + role}>Log in as Student</Link>
-  </div>;
-  const row = sent || findRole(access,role);
-  const completionPercentage = getStudentProfileCompletion(user);
-  const isProfileComplete = completionPercentage >= 100;
+function useHumanAvatar(user) {
   const avatarSource = String(user?.profileIcon || user?.avatarUrl || '').trim();
   const hasProfilePicture = Boolean(avatarSource);
   const [isHumanAvatar, setIsHumanAvatar] = useState(false);
@@ -84,6 +69,25 @@ export function RoleApplication({role}) {
     return () => { active = false; };
   }, [avatarSource]);
 
+  return { hasProfilePicture, isHumanAvatar };
+}
+export function RoleApplication({role}) {
+  const access = useAccess();
+  const [reason,setReason] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const [sent,setSent] = useState(null);
+  const label = labels[role];
+  const {user} = access;
+  const { hasProfilePicture, isHumanAvatar } = useHumanAvatar(user);
+  if (!user && !access.error) return <p role="status">Loading portal access…</p>;
+  if (user?.role !== 'student') return <div className="space-y-5 py-8 text-center">
+    <p>{access.error || (user.role === 'company' ? 'Company accounts cannot apply for individual roles.' : 'Use your Student session to apply.')}</p>
+    <Link className={button} href={'/login?role=student&apply=' + role}>Log in as Student</Link>
+  </div>;
+  const row = sent || findRole(access,role);
+  const completionPercentage = getStudentProfileCompletion(user);
+  const isProfileComplete = completionPercentage >= 100;
   const canApplyRole = isProfileComplete && hasProfilePicture && isHumanAvatar;
   async function submit(event) {
     event.preventDefault();
@@ -146,6 +150,7 @@ export function MyRoles() {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [submittedRows, setSubmittedRows] = useState({});
+  const { hasProfilePicture, isHumanAvatar } = useHumanAvatar(access.user);
 
   if (!access.user && !access.error) {
     return (
@@ -164,22 +169,6 @@ export function MyRoles() {
 
   const completionPercentage = getStudentProfileCompletion(access.user);
   const isProfileComplete = completionPercentage >= 100;
-  const avatarSource = String(access.user?.profileIcon || access.user?.avatarUrl || '').trim();
-  const hasProfilePicture = Boolean(avatarSource);
-  const [isHumanAvatar, setIsHumanAvatar] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    if (!avatarSource) {
-      setIsHumanAvatar(false);
-      return () => { active = false; };
-    }
-    detectHumanFaceInImage(avatarSource).then(({ isHuman }) => {
-      if (active) setIsHumanAvatar(isHuman);
-    });
-    return () => { active = false; };
-  }, [avatarSource]);
-
   const canApplyRole = isProfileComplete && hasProfilePicture && isHumanAvatar;
 
   async function submitInlineApplication(event, role) {
