@@ -5,8 +5,8 @@ An open-source skill verification, portfolio showcase, and internship discovery 
 ShowMySkills connects students, startups, companies, campus ambassadors, and institutions through verified profiles, structured internship workflows, direct messaging, and public handle-based profile pages.
 
 - **Web App:** https://showmyskills.xyphx.com
-- **API Docs (Swagger):** https://showmyskills.xyphx.com/api/docs
-- **OpenAPI JSON:** https://showmyskills.xyphx.com/api/docs/swagger.json
+- **API Docs (Swagger):** https://api.showmyskills.xyphx.com/api/docs
+- **OpenAPI JSON:** https://api.showmyskills.xyphx.com/api/docs/swagger.json
 - **License:** Apache License 2.0
 
 ---
