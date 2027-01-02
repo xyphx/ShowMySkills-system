@@ -30,7 +30,7 @@ function GitHubStarPill({ count }) {
       target="_blank"
       rel="noopener noreferrer"
       title="Star ShowMySkills on GitHub"
-      className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-gray-800 bg-[#F8FAFC] hover:bg-slate-100 border border-gray-200 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 transition-colors shrink-0"
+      className="inline-flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold text-gray-800 bg-[#F8FAFC] hover:bg-slate-100 border border-gray-200 rounded-full px-2 sm:px-3 py-1 sm:py-1.5 transition-colors shrink-0"
     >
       <svg className="w-3.5 h-3.5 fill-current text-gray-900" viewBox="0 0 24 24" aria-hidden="true">
         <path
@@ -156,6 +156,15 @@ export default function DashboardHeader({
       ? (user?.collegeProfile?.collegeName ? `Welcome back, ${user.collegeProfile.collegeName}` : (user?.name ? `Welcome back, ${user.name}` : "Welcome back"))
       : (user?.name ? `Welcome back, ${user.name}` : "Welcome back"));
 
+  const mobileGreetingName =
+    !title && role && role !== "guest" && role !== "admin"
+      ? role === "company"
+        ? companyName
+        : role === "college"
+          ? user?.collegeProfile?.collegeName?.trim() || user?.name?.trim() || null
+          : user?.name?.trim() || null
+      : null;
+
   const displaySubtitle =
     subtitle !== undefined
       ? subtitle
@@ -176,13 +185,15 @@ export default function DashboardHeader({
       ? "hidden lg:block"
       : hideSubtitleBelow === "xl"
       ? "hidden xl:block"
+      : subtitle === undefined
+      ? "hidden sm:block"
       : "";
 
   return (
     <>
     <header
       id="dashboard-header"
-      className="sticky top-0 z-[60] px-4 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 border-b border-gray-100 bg-[#F7F9F9]/85 backdrop-blur-md shrink-0"
+      className="sticky top-0 z-[60] px-3 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 border-b border-gray-100 bg-[#F7F9F9]/85 backdrop-blur-md shrink-0"
     >
       {/* ──── Left: Hamburger Button + Greeting ──── */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -191,23 +202,31 @@ export default function DashboardHeader({
           onClick={toggleSidebar}
           aria-label="Toggle navigation menu"
           id="mobile-sidebar-toggle-btn"
-          className="md:hidden p-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-100 text-gray-700 transition-colors cursor-pointer shadow-2xs shrink-0"
+          className="md:hidden p-1.5 sm:p-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-100 text-gray-700 transition-colors cursor-pointer shadow-2xs shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        <div className="min-w-0 pr-1">
+        <div className="min-w-0 flex-1 pr-1">
           <h1
             className={
               shortTitle
                 ? "text-sm sm:text-xl font-bold text-gray-900 leading-tight"
-                : "text-sm sm:text-xl font-bold text-gray-900 leading-tight truncate"
+                : mobileGreetingName
+                ? "text-xs min-[360px]:text-[13px] sm:text-xl font-bold text-gray-900 leading-tight sm:leading-snug sm:truncate"
+                : "text-[13px] sm:text-xl font-bold text-gray-900 leading-snug line-clamp-2 sm:line-clamp-none sm:truncate"
             }
           >
             {shortTitle ? (
               <>
                 <span className="line-clamp-2 lg:hidden">{shortTitle}</span>
                 <span className="hidden lg:block lg:truncate">{displayTitle}</span>
+              </>
+            ) : mobileGreetingName ? (
+              <>
+                <span className="block whitespace-nowrap sm:hidden">Welcome back,</span>
+                <span className="block whitespace-nowrap sm:hidden">{mobileGreetingName}</span>
+                <span className="hidden sm:block sm:truncate">{displayTitle}</span>
               </>
             ) : (
               displayTitle
@@ -218,7 +237,7 @@ export default function DashboardHeader({
               className={
                 subtitleVisibilityClass
                   ? `${subtitleVisibilityClass} text-[10px] sm:text-xs text-gray-500 font-medium mt-0.5 truncate`
-                  : "text-[10px] sm:text-xs text-gray-500 font-medium mt-0.5 line-clamp-1 truncate"
+                  : "text-[10px] sm:text-xs text-gray-500 font-medium mt-0.5 line-clamp-2 sm:line-clamp-1 sm:truncate"
               }
             >
               {displaySubtitle}
@@ -228,7 +247,7 @@ export default function DashboardHeader({
       </div>
 
       {/* ──── Right: Action Controls ──── */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
         {role == null ? null : role === "guest" ? (
           <>
             <Link
@@ -427,7 +446,7 @@ export default function DashboardHeader({
                   ? "Saved Internships (Student verification required)"
                   : "Saved Internships"
               }
-              className="w-9 h-9 shrink-0 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-[#4B9C93] transition-colors cursor-pointer group"
+              className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-[#4B9C93] transition-colors cursor-pointer group"
             >
               <Heart className="w-4 h-4 transition-transform group-hover:scale-110" />
             </Link>
@@ -438,7 +457,7 @@ export default function DashboardHeader({
                 onClick={() => setShowProfileMenu((prev) => !prev)}
                 id="header-avatar-btn"
                 aria-label="User Profile Menu"
-                className="w-9 h-9 rounded-full bg-[#4B9C93] text-white flex items-center justify-center text-sm font-bold cursor-pointer hover:ring-2 hover:ring-[#4B9C93]/30 transition-all shadow-xs overflow-hidden"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#4B9C93] text-white flex items-center justify-center text-sm font-bold cursor-pointer hover:ring-2 hover:ring-[#4B9C93]/30 transition-all shadow-xs overflow-hidden"
               >
                 {user?.profileIcon ? (
                   <img

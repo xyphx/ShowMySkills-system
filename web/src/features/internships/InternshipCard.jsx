@@ -69,6 +69,8 @@ export default function InternshipCard({
   const firstSetRef = useRef(null);
   const animIdRef = useRef(null);
   const isHoveringRef = useRef(false);
+  const skillsTouchMovedRef = useRef(false);
+  const isDraggingRef = useRef(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [showRightFade, setShowRightFade] = useState(false);
   const [showLeftFade, setShowLeftFade] = useState(false);
@@ -179,18 +181,39 @@ export default function InternshipCard({
     }
   };
 
-  // Horizontal drag and rotation
+  // Bidirectional drag, tilt, and swipe stamps (left, right, and upward save)
   const x = useMotionValue(0);
+  const y = useMotionValue(0);
   const rotate = useTransform(x, [-250, 250], [-18, 18]);
 
   // Swipe stamp opacity
-  const acceptStampOpacity = useTransform(x, [20, 120], [0, 1]);
-  const skipStampOpacity = useTransform(x, [-20, -120], [0, 1]);
+  const acceptStampOpacity = useTransform(x, [20, 100], [0, 1]);
+  const skipStampOpacity = useTransform(x, [-20, -100], [0, 1]);
+  const saveStampOpacity = useTransform(y, [-20, -100], [0, 1]);
 
-  // Handle drag release
+  useEffect(() => {
+    if (isTopCard && !swipeDirection) {
+      x.set(0);
+      y.set(0);
+    }
+  }, [isTopCard, swipeDirection, internship.id, x, y]);
+
+  // Handle drag start & release
+  const handleDragStart = () => {
+    isDraggingRef.current = true;
+  };
+
   const handleDragEnd = (_, info) => {
+    window.setTimeout(() => {
+      isDraggingRef.current = false;
+    }, 0);
     if (!isTopCard) return;
-    const direction = getSwipeDirection(info.offset.x, info.velocity.x);
+    const direction = getSwipeDirection(
+      info.offset.x,
+      info.velocity.x,
+      info.offset.y,
+      info.velocity.y
+    );
     if (direction) onSwipe?.(direction);
   };
 
@@ -281,7 +304,7 @@ export default function InternshipCard({
   const router = useRouter();
 
   const handleOpenDetails = () => {
-    if (!isTopCard || !internship?.id || internship.isSkipped) return;
+    if (isDraggingRef.current || !isTopCard || !internship?.id || internship.isSkipped) return;
     if (typeof onOpenDetails === "function") {
       onOpenDetails(internship);
       return;
@@ -296,6 +319,7 @@ export default function InternshipCard({
         isTopCard
           ? {
               x,
+              y,
               rotate,
               touchAction: "none",
             }
@@ -306,9 +330,13 @@ export default function InternshipCard({
       initial="initial"
       animate="animate"
       exit="exit"
-      drag={isTopCard ? "x" : false}
-      dragConstraints={{ left: 0, right: 0 }}
-      dragElastic={0.7}
+      drag={isTopCard && !swipeDirection}
+      dragDirectionLock
+      dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
+      dragElastic={{ left: 0.75, right: 0.75, top: 0.75, bottom: 0.08 }}
+      dragMomentum={false}
+      dragTransition={{ bounceStiffness: 420, bounceDamping: 32 }}
+      onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onTap={isTopCard && !internship.isSkipped ? handleOpenDetails : undefined}
       role={isTopCard && !internship.isSkipped ? "button" : undefined}
@@ -367,6 +395,17 @@ export default function InternshipCard({
         </motion.div>
       )}
 
+      {/* SAVE stamp */}
+      {isTopCard && !internship.isSaved && (
+        <motion.div
+          style={{ opacity: saveStampOpacity }}
+          className="absolute top-14 left-1/2 -translate-x-1/2 z-40 border-4 border-[#0D9488] text-[#0D9488] bg-white/95 backdrop-blur-xs font-black text-base sm:text-lg px-3.5 py-0.5 rounded-xl flex items-center gap-1.5 shadow-lg pointer-events-none"
+        >
+          <Bookmark className="w-5 h-5 stroke-[2.5] fill-[#0D9488]" />
+          SAVE
+        </motion.div>
+      )}
+
       {/* Company logo / poster image area (fills remaining balance space) */}
       <div className="relative px-5 sm:px-6 pt-3.5 pb-2 flex-1 min-h-[80px] flex flex-col">
         <div className="w-full h-full rounded-xl border border-gray-100 bg-gray-50/50 flex flex-col items-center justify-center gap-1 overflow-hidden">
@@ -407,7 +446,7 @@ export default function InternshipCard({
         {isSaved && (
           <span
             id={`saved-badge-${internship.id}`}
-            className="absolute top-6 left-7 sm:left-8 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B9C93] bg-[#E6F7F3] border border-[#4B9C93]/30 rounded-full px-2.5 py-0.5 shadow-2xs z-30"
+            className="pointer-events-none absolute top-6 left-7 sm:left-8 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B9C93] bg-[#E6F7F3] border border-[#4B9C93]/30 rounded-full px-2.5 py-0.5 shadow-2xs z-30"
           >
             <Bookmark className="w-3 h-3 fill-[#4B9C93] text-[#4B9C93]" />
             Saved
@@ -418,7 +457,7 @@ export default function InternshipCard({
         {isVerified && (
           <span
             id={`verified-badge-${internship.id}`}
-            className="absolute top-6 right-7 sm:right-8 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B9C93] bg-[#E6F7F3] border border-[#4B9C93]/20 rounded-full px-2.5 py-0.5 shadow-2xs"
+            className="pointer-events-none absolute top-6 right-7 sm:right-8 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B9C93] bg-[#E6F7F3] border border-[#4B9C93]/20 rounded-full px-2.5 py-0.5 shadow-2xs"
           >
             <BadgeCheck className="w-3.5 h-3.5" />
             Verified
@@ -495,17 +534,31 @@ export default function InternshipCard({
             >
               <div
                 ref={skillsRef}
-                onScroll={checkScroll}
+                onScroll={() => {
+                  skillsTouchMovedRef.current = true;
+                  checkScroll();
+                }}
                 onWheel={handleSkillsWheel}
-                onPointerDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  skillsTouchMovedRef.current = false;
+                  e.stopPropagation();
+                }}
                 onClick={() => {
+                  if (skillsTouchMovedRef.current) {
+                    skillsTouchMovedRef.current = false;
+                    return;
+                  }
                   if (isTopCard) handleOpenDetails();
                 }}
                 onTouchStart={(e) => {
+                  skillsTouchMovedRef.current = false;
                   stopAutoScroll(false);
                   e.stopPropagation();
                 }}
-                onTouchMove={(e) => e.stopPropagation()}
+                onTouchMove={(e) => {
+                  skillsTouchMovedRef.current = true;
+                  e.stopPropagation();
+                }}
                 tabIndex={0}
                 role="region"
                 aria-label="Required skills"

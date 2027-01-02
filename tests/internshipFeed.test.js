@@ -160,6 +160,37 @@ test("horizontal swipe thresholds support both touch and mouse drag input", () =
   assert.equal(getSwipeDirection(80, 100), null);
 });
 
+test("upward swipe saves while preserving left/right dominance and ignoring downward drag", () => {
+  assert.equal(getSwipeDirection(0, 0, -90, 0), "save");
+  assert.equal(getSwipeDirection(0, 0, -10, -400), "save");
+  assert.equal(getSwipeDirection(20, 40, -110, -300), "save");
+  assert.equal(getSwipeDirection(120, 300, -30, -50), "right");
+  assert.equal(getSwipeDirection(-120, -300, -30, -50), "left");
+  assert.equal(getSwipeDirection(0, 0, 140, 500), null);
+  assert.equal(getSwipeDirection(10, 20, -40, -120), null);
+});
+
+test("InternshipCard and discovery deck configure smooth axis-locked swipes and exit animations", async () => {
+  const cardSource = await readFile(
+    new URL("../web/src/features/internships/InternshipCard.jsx", import.meta.url),
+    "utf8"
+  );
+  const pageSource = await readFile(
+    new URL("../web/src/app/internships/page.jsx", import.meta.url),
+    "utf8"
+  );
+
+  assert.match(cardSource, /drag=\{isTopCard && !swipeDirection\}/);
+  assert.match(cardSource, /\bdragDirectionLock\b/);
+  assert.match(cardSource, /dragMomentum=\{false\}/);
+  assert.match(cardSource, /dragElastic=\{\{\s*left:\s*0\.75,\s*right:\s*0\.75,\s*top:\s*0\.75,\s*bottom:\s*0\.08\s*\}\}/);
+  assert.match(cardSource, /info\.offset\.x,\s*info\.velocity\.x,\s*info\.offset\.y,\s*info\.velocity\.y/);
+  assert.match(cardSource, /saveStampOpacity/);
+  assert.match(cardSource, /skillsTouchMovedRef/);
+  assert.match(pageSource, /<AnimatePresence[\s\S]*custom=\{buttonSwipeDirection\}[\s\S]*onExitComplete=/);
+  assert.match(pageSource, /const handleCardSwipe = async \(direction\) => \{[\s\S]*animateSwipe:\s*true/);
+});
+
 test("guest internship actions require login without proceeding and point to /login", () => {
   assert.equal(GUEST_LOGIN_PATH, "/login");
   assert.equal(requiresGuestLogin(""), true);
@@ -228,10 +259,10 @@ test("guest discovery page lets guests accept/skip locally while save and detail
   assert.match(source, /setToastMessage\(""\);\s*setGuestLoginBanner\(prompt\);/);
 
   // Guard checks happen before setButtonSwipeDirection or saveInternshipAction
-  const buttonHandlerIndex = source.indexOf("const triggerButtonSwipe = async (direction) =>");
-  const guestBranchIndex = source.indexOf("if (!tokenStorage.getAccessToken()) {", buttonHandlerIndex);
-  const swipeAnimIndex = source.indexOf("setButtonSwipeDirection(direction);", buttonHandlerIndex);
-  assert.ok(buttonHandlerIndex > -1 && guestBranchIndex > buttonHandlerIndex && guestBranchIndex < swipeAnimIndex);
+  const deckActionIndex = source.indexOf("const performDeckAction = async (activeCard, direction");
+  const guestBranchIndex = source.indexOf("if (!tokenStorage.getAccessToken()) {", deckActionIndex);
+  const swipeAnimIndex = source.indexOf("setButtonSwipeDirection(direction);", deckActionIndex);
+  assert.ok(deckActionIndex > -1 && guestBranchIndex > deckActionIndex && guestBranchIndex < swipeAnimIndex);
 
   // Banner markup: top of page, wide (w-full inside max-w-3xl), accessible alert, clickable to /login, dismissible
   assert.match(source, /id="guest-login-banner"/);
@@ -241,5 +272,25 @@ test("guest discovery page lets guests accept/skip locally while save and detail
   assert.match(source, /<Link[\s\S]*href=\{guestLoginBanner\.loginPath \|\| "\/login"\}/);
   assert.match(source, /aria-label="Dismiss login reminder"/);
   assert.match(source, /setGuestLoginBanner\(null\);/);
-  assert.match(source, /id="guest-sync-banner"/);
+  assert.doesNotMatch(source, /id="guest-sync-banner"/);
+  assert.doesNotMatch(source, /Import guest decisions to this account\?/);
+});
+
+test("mobile DashboardHeader prevents welcome truncation and deck buttons use Skip, Save, and Like labels", async () => {
+  const headerSource = await readFile(
+    new URL("../web/src/components/DashboardHeader.jsx", import.meta.url),
+    "utf8"
+  );
+  const deckSource = await readFile(
+    new URL("../web/src/app/internships/page.jsx", import.meta.url),
+    "utf8"
+  );
+
+  assert.match(headerSource, /mobileGreetingName\s*\?\s*"[^"]*sm:truncate"/);
+  assert.match(headerSource, /<span className="block whitespace-nowrap sm:hidden">Welcome back,<\/span>/);
+  assert.match(headerSource, /<span className="block whitespace-nowrap sm:hidden">\{mobileGreetingName\}<\/span>/);
+  assert.match(headerSource, /w-8 h-8 sm:w-9 sm:h-9/);
+  assert.match(deckSource, /id="action-skip"[\s\S]*?<span[^>]*>\s*Skip\s*<\/span>/);
+  assert.match(deckSource, /id="action-accept"[\s\S]*?filteredCards\[0\]\?\.isApplied \? "Applied" : "Like"/);
+  assert.doesNotMatch(deckSource, /filteredCards\[0\]\?\.isSkipped \? "Skipped" : "Skip"/);
 });

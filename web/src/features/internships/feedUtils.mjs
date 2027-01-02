@@ -134,9 +134,25 @@ export function createPageRequestRegistry() {
   };
 }
 
-export function getSwipeDirection(offsetX, velocityX) {
-  if (offsetX > 110 || velocityX > 400) return "right";
-  if (offsetX < -110 || velocityX < -400) return "left";
+export function getSwipeDirection(offsetX, velocityX, offsetY = 0, velocityY = 0) {
+  const absX = Math.abs(offsetX);
+  const absY = Math.abs(offsetY);
+
+  const triggersRight = offsetX > 90 || velocityX > 360;
+  const triggersLeft = offsetX < -90 || velocityX < -360;
+  const triggersUpSave = offsetY < -85 || velocityY < -360;
+
+  if (
+    triggersUpSave &&
+    ((!triggersRight && !triggersLeft) ||
+      absY > absX ||
+      Math.abs(velocityY) > Math.abs(velocityX))
+  ) {
+    return "save";
+  }
+
+  if (triggersRight && (!triggersLeft || absX >= absY)) return "right";
+  if (triggersLeft) return "left";
   return null;
 }
 
