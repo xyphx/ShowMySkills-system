@@ -7,6 +7,9 @@ const CHUNK_ERROR_PATTERNS = [
   /ChunkLoadError/i,
   /Failed to fetch dynamically imported module/i,
   /Importing a module script failed/i,
+  // Webpack's minified module dispatcher can throw this when a tab keeps an
+  // older runtime after a deployment and then requests a chunk from the new build.
+  /\b\w*\[e\]\s+is not a function/i,
 ];
 
 /**

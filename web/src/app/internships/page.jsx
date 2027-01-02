@@ -121,7 +121,6 @@ export default function InternshipsPage() {
   const [buttonSwipeDirection, setButtonSwipeDirection] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [guestLoginBanner, setGuestLoginBanner] = useState(null);
-  const [guestSyncState, setGuestSyncState] = useState(null);
   const [studentEligibility, setStudentEligibility] = useState(null);
   const [studentAccessBanner, setStudentAccessBanner] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -132,6 +131,7 @@ export default function InternshipsPage() {
   const requestedPages = useRef(createPageRequestRegistry());
   const activeFeed = useRef({});
   const guestSyncAttemptedRef = useRef(null);
+  const swipingCardIdRef = useRef(null);
   const mounted = useRef(true);
 
   // Reject confirmation dialog for currently saved internships
@@ -437,10 +437,6 @@ export default function InternshipsPage() {
   const runGuestDecisionSync = useCallback(
     async ({ currentUserId, confirmed = false }) => {
       if (!currentUserId) return;
-      setGuestSyncState((prev) => ({
-        status: "syncing",
-        count: prev?.count || loadGuestDecisions().length,
-      }));
 
       const result = await syncGuestDecisionsToAccount({
         currentUserId,
@@ -452,29 +448,19 @@ export default function InternshipsPage() {
 
       if (result.status === "empty") {
         recordLastAccountId(currentUserId);
-        setGuestSyncState(null);
         return;
       }
 
       if (result.status === "needs_confirmation") {
-        setGuestSyncState({
-          status: "needs_confirmation",
-          count: result.decisions.length,
-          lastAccountId: result.lastAccountId,
-        });
+        clearGuestDecisions();
+        recordLastAccountId(currentUserId);
         return;
       }
 
       if (result.status === "error") {
-        setGuestSyncState({
-          status: "error",
-          count: result.remaining.length,
-          error: result.error,
-        });
         return;
       }
 
-      setGuestSyncState(null);
       if (result.eligibility) {
         setStudentEligibility(result.eligibility);
       }
@@ -497,7 +483,6 @@ export default function InternshipsPage() {
 
     if (!currentUserId || !token) {
       guestSyncAttemptedRef.current = null;
-      setGuestSyncState(null);
       return;
     }
 
@@ -513,28 +498,11 @@ export default function InternshipsPage() {
     const pending = loadGuestDecisions();
     if (pending.length === 0) {
       recordLastAccountId(currentUserId);
-      setGuestSyncState(null);
       return;
     }
 
     runGuestDecisionSync({ currentUserId, confirmed: false });
   }, [authResolved, authUser, runGuestDecisionSync]);
-
-  const handleConfirmGuestSync = () => {
-    const currentUserId = String(authUser?.id || authUser?._id || "").trim();
-    if (!currentUserId) return;
-    runGuestDecisionSync({ currentUserId, confirmed: true });
-  };
-
-  const handleDiscardGuestDecisions = () => {
-    const currentUserId = String(authUser?.id || authUser?._id || "").trim();
-    clearGuestDecisions();
-    if (currentUserId) {
-      recordLastAccountId(currentUserId);
-    }
-    setGuestSyncState(null);
-    showToast("Discarded unsynced guest decisions.");
-  };
 
   const effectiveStudentEligibility =
     studentEligibility || deriveStudentEligibilityFromUser(authUser);
@@ -648,6 +616,8 @@ export default function InternshipsPage() {
 
     if (!tokenStorage.getAccessToken()) {
       if (isGuestDecisionAction(action)) {
+        swipingCardIdRef.current = activeCard.id;
+        setButtonSwipeDirection(direction);
         saveGuestDecision(activeCard.id, action);
         const guestMessages = {
           right: `Saved interest in ${activeCard.roleTitle} — sign in to sync`,
@@ -676,7 +646,9 @@ export default function InternshipsPage() {
       return;
     }
 
+    let removedFromDeck = false;
     if (animateSwipe) {
+      swipingCardIdRef.current = activeCard.id;
       setButtonSwipeDirection(direction);
     }
 
@@ -726,6 +698,7 @@ export default function InternshipsPage() {
         showToast(messages[direction]);
       }
 
+      removedFromDeck = true;
       setCards((previousCards) =>
         previousCards.filter((card) => card.id !== activeCard.id)
       );
@@ -734,18 +707,19 @@ export default function InternshipsPage() {
       if (handleStudentEligibilityError(error, gateAction)) return;
       showToast(error.message || "Unable to complete internship action.");
     } finally {
-      if (animateSwipe) {
+      if (animateSwipe && !removedFromDeck) {
+        swipingCardIdRef.current = null;
         setButtonSwipeDirection(null);
       }
     }
   };
 
-  // Persist card swipes before removing cards from the current deck.
+  // Persist card swipes and keep directional exit animation smooth.
   const handleCardSwipe = async (direction) => {
     if (buttonSwipeDirection || rejectConfirmCard || isRejectingSaved) return;
     const activeCard = filteredCards[0];
     if (!activeCard) return;
-    await performDeckAction(activeCard, direction, { animateSwipe: false });
+    await performDeckAction(activeCard, direction, { animateSwipe: true });
   };
 
   // Persist button actions and keep the existing swipe animation.
@@ -763,6 +737,18 @@ export default function InternshipsPage() {
     const activeCard = filteredCards[0];
     await performDeckAction(activeCard, direction, { animateSwipe: true });
   };
+
+  // Ensure directional exit state clears promptly after card removal even under reduced motion.
+  useEffect(() => {
+    if (!buttonSwipeDirection || !swipingCardIdRef.current) return undefined;
+    if (filteredCards[0]?.id === swipingCardIdRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      swipingCardIdRef.current = null;
+      setButtonSwipeDirection(null);
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [buttonSwipeDirection, filteredCards]);
 
   // Dialog actions for rejecting a saved internship
   const handleKeepSaved = () => {
@@ -855,10 +841,10 @@ export default function InternshipsPage() {
     isRejectingSaved;
 
   return (
-    <div className="h-screen bg-[#F7F9F9] flex overflow-hidden">
+    <div className="h-dvh bg-[#F7F9F9] flex overflow-hidden">
       <DashboardSidebar />
 
-      <div className="flex-1 md:ml-[220px] ml-0 flex flex-col h-screen overflow-hidden relative">
+      <div className="flex-1 md:ml-[220px] ml-0 flex flex-col h-dvh overflow-hidden relative">
         <DashboardHeader />
         <StudentVerificationReminderModal
           isOpen={Boolean(studentAccessBanner)}
@@ -885,7 +871,7 @@ export default function InternshipsPage() {
           )}
         </AnimatePresence>
 
-        <main className="flex-1 flex flex-col items-center px-4 sm:px-6 py-0 overflow-y-auto min-h-0">
+        <main className="flex-1 flex flex-col items-center px-4 sm:px-6 py-0 overflow-y-auto overflow-x-hidden min-h-0">
           {/* ──── Search Bar & Filter Button (Sticky) ──── */}
           <div className="sticky top-0 z-20 bg-[#F7F9F9] pt-3 sm:pt-4 pb-2 sm:pb-3 w-full max-w-3xl mx-auto shrink-0">
             <AnimatePresence>
@@ -943,53 +929,6 @@ export default function InternshipsPage() {
                 </motion.div>
               )}
             </AnimatePresence>
-            {guestSyncState && (guestSyncState.status === "needs_confirmation" || guestSyncState.status === "error") && (
-              <div
-                id="guest-sync-banner"
-                data-testid="guest-sync-banner"
-                role="alert"
-                className={`mb-3 w-full rounded-2xl border px-4 py-3 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-                  guestSyncState.status === "error"
-                    ? "border-red-200 bg-red-50 text-red-950"
-                    : "border-teal-200 bg-teal-50 text-teal-950"
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-bold">
-                    {guestSyncState.status === "error"
-                      ? "Couldn’t sync your guest decisions"
-                      : "Import guest decisions to this account?"}
-                  </p>
-                  <p className="text-[11px] sm:text-xs mt-0.5 leading-relaxed opacity-90">
-                    {guestSyncState.status === "error"
-                      ? `${guestSyncState.count} decision${guestSyncState.count === 1 ? "" : "s"} remain safely saved in this browser. ${guestSyncState.error || "Please retry."}`
-                      : `This browser has ${guestSyncState.count} accept/skip decision${guestSyncState.count === 1 ? "" : "s"} from before you signed in. Because a different account used this browser earlier, confirm before importing them into your history.`}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="guest-sync-discard-btn"
-                    onClick={handleDiscardGuestDecisions}
-                    className="rounded-xl border border-current/20 bg-white/80 hover:bg-white px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    Discard
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="guest-sync-confirm-btn"
-                    onClick={handleConfirmGuestSync}
-                    className={`rounded-xl px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition-colors cursor-pointer ${
-                      guestSyncState.status === "error"
-                        ? "bg-red-700 hover:bg-red-800"
-                        : "bg-[#0F4C45] hover:bg-[#135D54]"
-                    }`}
-                  >
-                    {guestSyncState.status === "error" ? "Retry Sync" : "Import Decisions"}
-                  </button>
-                </div>
-              </div>
-            )}
             {authResolved &&
               authUser?.role === "student" &&
               studentProfileCompletion < 100 &&
@@ -1247,7 +1186,7 @@ export default function InternshipsPage() {
           {activeTab === "Internships" ? (
             <div className="w-full flex flex-col items-center justify-start sm:justify-center my-auto py-2 shrink-0 min-h-0">
               {/* Internship Swipe Deck */}
-              <div className="relative w-full max-w-[360px] sm:max-w-[400px] md:max-w-[430px] lg:max-w-[450px] h-[410px] sm:h-[420px] md:h-[440px] max-h-[calc(100vh-230px)] mb-3 sm:mb-5 flex items-center justify-center shrink-0">
+              <div className="relative w-full max-w-[360px] sm:max-w-[400px] md:max-w-[430px] lg:max-w-[450px] h-[410px] sm:h-[420px] md:h-[440px] max-h-[calc(100dvh-230px)] mb-3 sm:mb-5 flex items-center justify-center shrink-0">
                 {loadMoreError && !loading && !loadingMore && (
                   <button type="button" onClick={loadMoreInternships}
                     className="mb-3 text-xs font-semibold text-[#4B9C93] underline">
@@ -1273,7 +1212,13 @@ export default function InternshipsPage() {
                     </button>
                   </div>
                 ) : filteredCards.length > 0 ? (
-                  <AnimatePresence>
+                  <AnimatePresence
+                    custom={buttonSwipeDirection}
+                    onExitComplete={() => {
+                      swipingCardIdRef.current = null;
+                      setButtonSwipeDirection(null);
+                    }}
+                  >
                     {filteredCards.slice(0, 3).map((internship, index) => (
                       <InternshipCard
                         key={internship.id}
@@ -1349,7 +1294,7 @@ export default function InternshipsPage() {
                     <X className="w-5 h-5 sm:w-5.5 sm:h-5.5" strokeWidth={2.5} />
                   </button>
                   <span className="text-[11px] sm:text-xs text-gray-500 font-medium">
-                    {filteredCards[0]?.isSkipped ? "Skipped" : "Skip"}
+                    Skip
                   </span>
                 </div>
 
@@ -1374,7 +1319,7 @@ export default function InternshipsPage() {
                   </span>
                 </div>
 
-                {/* Apply */}
+                {/* Like / Apply */}
                 <div className="flex flex-col items-center gap-1">
                   <button
                     id="action-accept"
@@ -1382,7 +1327,7 @@ export default function InternshipsPage() {
                     type="button"
                     onClick={() => triggerButtonSwipe("right")}
                     disabled={actionsDisabled || Boolean(filteredCards[0]?.isApplied)}
-                    aria-label={filteredCards[0]?.isApplied ? "Already applied" : "Apply to internship"}
+                    aria-label={filteredCards[0]?.isApplied ? "Already applied" : "Like internship"}
                     className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-white border-2 border-[#4B9C93] flex items-center justify-center text-[#4B9C93] shadow-md shadow-[#4B9C93]/10 transition-all duration-200 ${
                       actionsDisabled || filteredCards[0]?.isApplied
                         ? "opacity-40 cursor-not-allowed"
@@ -1392,7 +1337,7 @@ export default function InternshipsPage() {
                     <Check className="w-6 h-6 stroke-[2.5]" />
                   </button>
                   <span className="text-[11px] sm:text-xs text-gray-500 font-medium">
-                    {filteredCards[0]?.isApplied ? "Applied" : "Apply"}
+                    {filteredCards[0]?.isApplied ? "Applied" : "Like"}
                   </span>
                 </div>
               </div>

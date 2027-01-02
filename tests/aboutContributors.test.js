@@ -60,3 +60,16 @@ test("contributors README active filenames exist in web/public/contributors", as
     assert.equal(existsSync(assetPath), true, `README lists active photo not found on disk: ${assetPath}`);
   }
 });
+
+test("About page styles footer XyphX purple, guards mobile single-section swipe, and hides top header on final section", async () => {
+  const aboutClient = await readFile(
+    path.join(rootDir, "web/src/app/about/AboutClient.jsx"),
+    "utf8"
+  );
+
+  assert.match(aboutClient, /A product of\s*\{" "\}[\s\S]*text-\[#9810FA\][\s\S]*>[\s\S]*XyphX/);
+  assert.match(aboutClient, /addEventListener\("touchstart",\s*onTouchStart/);
+  assert.match(aboutClient, /addEventListener\("touchmove",\s*onTouchMove,\s*\{\s*passive:\s*false\s*\}/);
+  assert.match(aboutClient, /id="about-final-section"/);
+  assert.match(aboutClient, /isFinalSectionReached[\s\S]*opacity-0 -translate-y-4 pointer-events-none/);
+});
